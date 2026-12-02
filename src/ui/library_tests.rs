@@ -466,6 +466,17 @@ fn palette_sidebar_creates_edits_applies_and_saves_transparent_colours() {
     studio.libraries.draft().receive(vec![], None);
     let selected = studio.doc.layers[0].kind.shapes().unwrap()[0].id;
     studio.selection = vec![(0, selected)];
+    // Palettes now live in the docked Swatches pane, hidden behind its tab.
+    crate::ui::panel_workspace::open(&ctx, &mut studio, "swatches");
+    for _ in 0..3 {
+        full_frame(&ctx, &mut studio, vec![], 900.0);
+    }
+    // Give the Swatches column the height the old full-height sidebar had.
+    for layout in studio.panel_workspaces.tasks.values_mut() {
+        for group in &mut layout.groups {
+            group.weight = if group.panels.iter().any(|p| p == "swatches") { 10.0 } else { 0.1 };
+        }
+    }
     for _ in 0..3 {
         full_frame(&ctx, &mut studio, vec![], 900.0);
     }
@@ -490,13 +501,23 @@ fn palette_sidebar_creates_edits_applies_and_saves_transparent_colours() {
     click_at(&ctx, &mut studio, plus, PointerButton::Primary, 900.0);
     let color = Rgba::new(0xD9, 0x7C, 0x5B, 0x80);
     let labels = click_label(&ctx, &mut studio, "Fill");
+    let fill_toggle = label_rect(&labels, "Fill");
     let swatch = swatch_rect(&labels, color).center();
     click_at(&ctx, &mut studio, swatch, PointerButton::Primary, 900.0);
     assert_eq!(
         studio.doc.find_shape(0, selected).unwrap().style.fill,
         Fill::Solid(color)
     );
-    let labels = click_label(&ctx, &mut studio, "Stroke");
+    // The dock tab bar also paints a "Stroke" tab; target the palette's own
+    // Fill/Stroke toggle, which shares a row with the palette "Fill" toggle.
+    let fill = label_rect(&labels, "Fill");
+    let stroke = labels
+        .iter()
+        .filter(|text| text.label == "Stroke" && (text.rect.center().y - fill.center().y).abs() < 4.)
+        .map(|text| text.rect.center())
+        .next()
+        .expect("palette Stroke toggle beside Fill");
+    let labels = click_at(&ctx, &mut studio, stroke, PointerButton::Primary, 900.0);
     let swatch = swatch_rect(&labels, color).center();
     click_at(&ctx, &mut studio, swatch, PointerButton::Primary, 900.0);
     assert_eq!(

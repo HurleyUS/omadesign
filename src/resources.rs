@@ -24,6 +24,30 @@ struct State {
     sources: Vec<(Weak<dyn Send + Sync>, Arc<Lease>)>,
 }
 
+#[cfg(test)]
+static TEST_EXCLUSIVE: Mutex<()> = Mutex::new(());
+
+/// Test-only pool claim
+/// Brief: Gives this test thread a private pool so parallel tests cannot move its accounting (#484).
+/// Args: none.
+/// Returns: a guard the caller must hold across its whole before/after pool assertion window;
+/// `global()` on this thread resolves to the private pool until the guard drops.
+#[cfg(test)]
+pub(crate) fn test_exclusive() -> TestPool {
+    let guard = match TEST_EXCLUSIVE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    TestPool { _pool: isolated(), _guard: guard }
+}
+
+/// Holds the exclusive claim and this thread's private pool; dropping it restores the shared pool.
+#[cfg(test)]
+pub(crate) struct TestPool {
+    _pool: IsolatedPool,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
 #[derive(Debug)]
 pub struct Budget {
     limit: u64,
@@ -620,6 +644,10 @@ pub fn available_memory() -> Option<u64> {
 /// Use one process-wide pool for native, source and development allocations.
 /// Args: none. Returns a pool capped at half physical memory and eight GiB, with live pressure checks.
 pub fn global() -> &'static Arc<Budget> {
+    #[cfg(test)]
+    if let Some(pool) = ISOLATED.with(|pool| pool.get()) {
+        return pool;
+    }
     static POOL: OnceLock<Arc<Budget>> = OnceLock::new();
     POOL.get_or_init(|| {
         Budget::new(
@@ -628,6 +656,34 @@ pub fn global() -> &'static Arc<Budget> {
             true,
         )
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static ISOLATED: std::cell::Cell<Option<&'static Arc<Budget>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test-only: route this thread's `global()` to a private pool so exact
+/// usage assertions are not disturbed by tests running in parallel.
+/// Args: none. Returns a guard that restores the shared pool on drop.
+#[cfg(test)]
+pub fn isolated() -> IsolatedPool {
+    let limit = {
+        let shared = global();
+        shared.usage().1
+    };
+    let pool: &'static Arc<Budget> = Box::leak(Box::new(Budget::new(limit, true)));
+    IsolatedPool(ISOLATED.with(|slot| slot.replace(Some(pool))))
+}
+
+#[cfg(test)]
+pub struct IsolatedPool(Option<&'static Arc<Budget>>);
+
+#[cfg(test)]
+impl Drop for IsolatedPool {
+    fn drop(&mut self) {
+        ISOLATED.with(|slot| slot.set(self.0));
+    }
 }
 
 /// Compute conservative native peak demand from stored sensor and expanded output sizes.
@@ -668,6 +724,7 @@ mod tests {
     use super::*;
     #[test]
     fn typed_growth_retains_initialized_credit_and_admits_transient_old_plus_new() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         #[derive(Clone, Copy, Debug, PartialEq)]
         struct Sample(u16);
         let check = || Ok(());
@@ -718,6 +775,7 @@ mod tests {
 
     #[test]
     fn cancellation_after_growth_admission_restores_the_existing_owner() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let pool = Budget::new(1024, false);
         let mut output = pool.copy_now(&[1u32; 8], &|| Ok(())).unwrap();
         let checks = std::sync::atomic::AtomicUsize::new(0);
@@ -745,6 +803,7 @@ mod tests {
 
     #[test]
     fn output_writes_credit_only_initialized_length_and_preserve_owners_on_failure() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let check = || Ok(());
         let pool = Budget::new(256, false);
         let mut output = pool.allocate_now::<u8, _>(0, &check).unwrap();
@@ -772,6 +831,7 @@ mod tests {
     }
     #[test]
     fn initialized_credit_keeps_spare_capacity_pending_and_tracks_final_alias() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         static FREE: AtomicU64 = AtomicU64::new(100);
         fn available() -> Option<u64> {
             Some(HEADROOM + FREE.load(Ordering::Acquire))
@@ -812,6 +872,7 @@ mod tests {
 
     #[test]
     fn copy_adopt_and_opaque_transfer_preserve_capacity_and_one_owner_credit() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let pool = Budget::new(128, false);
         let check = || Ok(());
         let owner = pool.copy_now(&[1u8; 32], &check).unwrap();
@@ -837,6 +898,7 @@ mod tests {
 
     #[test]
     fn host_snapshot_cannot_combine_old_availability_with_new_initialized_credit() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         use std::sync::{Barrier, mpsc};
         static FREE: AtomicU64 = AtomicU64::new(100);
         static PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -900,6 +962,7 @@ mod tests {
 
     #[test]
     fn synchronous_admission_never_waits_for_retained_buffers() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let pool = Budget::new(64, false);
         let check = || Ok(());
         let storage = pool.allocate_now::<u8, _>(48, &check).unwrap();
@@ -924,6 +987,7 @@ mod tests {
     }
     #[test]
     fn adopted_native_allocations_share_one_budget_with_raw_and_cow_copies() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let pool = Budget::new(160, false);
         let check = || Ok(());
         let raw = pool.reserve(80, &check).unwrap();
@@ -948,6 +1012,7 @@ mod tests {
 
     #[test]
     fn adoption_rejects_wrong_pool_short_and_shared_leases() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let pool = Budget::new(100, false);
         let other = Budget::new(100, false);
         let check = || Ok(());
@@ -969,6 +1034,7 @@ mod tests {
     }
     #[test]
     fn raw_resources_follow_last_sample_clone_and_enforce_aggregate_budget() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let pool = Budget::new(100, false);
         let cancel = || Ok(());
         let lease = pool.reserve(60, &cancel).unwrap();
@@ -987,6 +1053,7 @@ mod tests {
     }
     #[test]
     fn raw_resources_admit_high_resolution_by_bytes_and_reject_overflow() {
+        let _pool_exclusive = crate::resources::test_exclusive();
         let demand = native_demand(105_000_000, 102_000_000).unwrap();
         assert!(demand > 4_000_000_000);
         let pool = Budget::new(8 * 1024 * MIB, false);

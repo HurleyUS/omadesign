@@ -17,9 +17,12 @@ per layer with a visible status message. Add another pixel layer for a larger
 span. This fixes bitmap clipping; intentional selections and masks still apply.
 
 The new edge-crossing regression fails on the published source before this fix.
-The focused retouch suite passed: 21 tests, zero failures, one ignored manual
-benchmark. All-target compilation passed. The final library result is recorded
-below after the complete run.
+The full library suite passed: 1,033 tests, zero failures, nine optional checks
+ignored, in 41.44 seconds. This includes 22 retouch regressions. All-target
+compilation passed. Tests use an isolated profile and system fixture tools;
+the owner's installed brush packs and settings are excluded.
+
+[Validation receipt](checks.json)
 
 The native WGPU replay paints a Square brush around all four sides of a
 320 × 180 bitmap. Its stroke runs from (-70, -60) to (-70, 240), (430, 240),
@@ -31,15 +34,8 @@ original document; Redo and save/reopen restore the exact painted document.
 
 ![Square brush outside all four artboard edges](native-canvas.png)
 
-Reproduce on an isolated Wayland display, with its XDG_RUNTIME_DIR and
-WAYLAND_DISPLAY set:
-
-```sh
-mkdir -p .t
-TMPDIR="$PWD/.t" cargo run --bin brush_qa -- --canvas "$PWD/artifacts/brush-canvas-bounds/native"
-```
-
-The replay injects egui pointer events into the actual native editor on a private
+The `brush_qa` replay binary that produced this receipt has been removed; the
+receipt above is the archived result. The replay injected egui pointer events into the actual native editor on a private
 headless Wayland display. It does not claim physical tablet testing. The owner's
 running editor and published October 13 nightly are unchanged by this unreleased
 fix.

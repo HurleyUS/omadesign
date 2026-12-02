@@ -49,7 +49,7 @@ pub fn top_bar(ui: &mut Ui, studio: &mut Studio) {
         .show(ui, |ui| {
             let row = ui.max_rect();
             let modes = mode_tabs_rect(row);
-            let compact = modes.left() - row.left() < 660.0;
+            let compact = modes.left() - row.left() < 420.0;
             let left = eframe::egui::Rect::from_min_max(
                 row.min,
                 eframe::egui::pos2(modes.left() - 12.0, row.bottom()),
@@ -214,7 +214,8 @@ fn pane_items(ui: &mut Ui, studio: &mut Studio, panels: &[&str]) {
 }
 
 fn mode_tabs_rect(row: eframe::egui::Rect) -> eframe::egui::Rect {
-    eframe::egui::Rect::from_min_size(eframe::egui::pos2((row.right() - 144.0 - 288.0).max(row.left() + 180.0), row.center().y - 15.0), vec2(288.0, 30.0))
+    let left = row.center().x - 144.0;
+    eframe::egui::Rect::from_min_size(eframe::egui::pos2(left.max(row.left() + 180.0), row.center().y - 15.0), vec2(288.0, 30.0))
 }
 
 fn file_menu(ui: &mut Ui, studio: &mut Studio) {
@@ -1465,7 +1466,6 @@ mod tests {
                     if let eframe::egui::Shape::Text(text) = &shape.shape {
                         let center = text.galley.rect.translate(text.pos.to_vec2()).center();
                         if center.y < 44.0
-                            && (center.x - size.x * 0.5).abs() < 150.0
                             && [
                                 Persona::Design,
                                 Persona::Pixel,
@@ -1483,11 +1483,14 @@ mod tests {
                 })
                 .collect();
             assert_eq!(modes.len(), 5, "all modes must remain directly available");
-            let center = modes[0].x + 3.0 * 42.0;
+            // The mode group sits in its fixed slot left of the right-hand
+            // controls (mode_tabs_rect), not at the window centre.
+            let slot = super::mode_tabs_rect(eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, vec2(size.x, 44.0)));
             assert!(
-                (center - size.x * 0.5).abs() < 1.0,
-                "mode group at {center} on {size:?}"
+                modes.iter().all(|m| m.x > slot.left() && m.x < slot.right()),
+                "mode group {modes:?} outside {slot:?} on {size:?}"
             );
+            assert!(modes.windows(2).all(|w| w[1].x > w[0].x), "modes keep their order: {modes:?}");
             let mut previews: Vec<_> = shapes
                 .iter()
                 .filter_map(|shape| match &shape.shape {

@@ -48,16 +48,8 @@ pub(super) fn arrange_panel(ui: &mut Ui, studio: &mut Studio) {
             ui.add_enabled_ui(count >= 3, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (label, hint, distribution) in [
-                        (
-                            ph::ALIGN_CENTER_H,
-                            "Distribute horizontally",
-                            Distribute::Horizontal,
-                        ),
-                        (
-                            ph::ALIGN_CENTER_V,
-                            "Distribute vertically",
-                            Distribute::Vertical,
-                        ),
+                        (ph::ARROWS_OUT_LINE_HORIZONTAL, "Distribute horizontally", Distribute::Horizontal),
+                        (ph::ARROWS_OUT_LINE_VERTICAL, "Distribute vertically", Distribute::Vertical),
                     ] {
                         if icons::icon_button(ui, label, hint, false) {
                             studio.distribute_sel(distribution);

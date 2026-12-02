@@ -3,7 +3,8 @@ use super::Depth;
 use super::storage;
 use crate::resources::{self, Allocation};
 use serde::{Deserialize, Serialize};
-use std::{ffi::c_void, sync::Arc};
+use omadesign_lcms::{Profile, Transform};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Model {
@@ -87,85 +88,39 @@ fn transform_components(samples: &[f32], model: Model, profile: &[u8], to_displa
         return Ok(Arc::new(converted));
     }
     let _engine_memory = resources::global().reserve_now(64 * 1024 * 1024, &storage::check)?;
-    let api = Api::load()?;
-    unsafe {
-        let original = (api.open)(profile.as_ptr().cast(), profile.len() as u32);
-        let srgb = (api.srgb)();
-        if original.is_null() || srgb.is_null() {
-            if !original.is_null() {(api.close)(original);}
-            if !srgb.is_null() {(api.close)(srgb);}
-            return Err("Little CMS rejected the embedded ICC profile".into());
-        }
-        let format = |channels:usize| (1u32 << 22) | ((if channels == 4 {6} else {4}) << 16) | ((u32::from(alpha)) << 7) | ((channels as u32) << 3) | 4;
-        let (src,dst) = if to_display {(original,srgb)} else {(srgb,original)};
-        let flags = 0x0100 | if alpha {0x04000000} else {0};
-        let transform = (api.create)(src,format(input),dst,format(output),intent,flags);
-        if transform.is_null() {(api.close)(original);(api.close)(srgb);return Err("The ICC profile lacks the requested color transform".into());}
-        let mut scaled = [0f32;5 * 1024];
-        for (src,dst) in samples.chunks(1024 * input_stride).zip(converted.as_mut_slice().chunks_mut(1024 * output_stride)) {
-            let source = if input == 4 {
-                scaled[..src.len()].copy_from_slice(src);
-                for pixel in scaled[..src.len()].chunks_exact_mut(input_stride) {for c in &mut pixel[..4] {*c *= 100.;}}
-                &scaled[..src.len()]
-            } else {src};
-            (api.apply)(transform,source.as_ptr().cast(),dst.as_mut_ptr().cast(),(src.len() / input_stride) as u32);
-            if output == 4 {for pixel in dst.chunks_exact_mut(output_stride) {for c in &mut pixel[..4] {*c /= 100.;}}}
-        }
-        (api.delete)(transform);(api.close)(original);(api.close)(srgb);
+    runtime_probe()?;
+    let original = Profile::from_icc(profile).ok_or("Little CMS rejected the embedded ICC profile")?;
+    let srgb = Profile::srgb().ok_or("Little CMS rejected the embedded ICC profile")?;
+    let format = |channels:usize| (1u32 << 22) | ((if channels == 4 {6} else {4}) << 16) | ((u32::from(alpha)) << 7) | ((channels as u32) << 3) | 4;
+    let (src,dst) = if to_display {(&original,&srgb)} else {(&srgb,&original)};
+    let flags = 0x0100 | if alpha {0x04000000} else {0};
+    let transform = Transform::new(src,format(input),dst,format(output),intent,flags)
+        .ok_or("The ICC profile lacks the requested color transform")?;
+    let mut scaled = [0f32;5 * 1024];
+    for (src,dst) in samples.chunks(1024 * input_stride).zip(converted.as_mut_slice().chunks_mut(1024 * output_stride)) {
+        let source = if input == 4 {
+            scaled[..src.len()].copy_from_slice(src);
+            for pixel in scaled[..src.len()].chunks_exact_mut(input_stride) {for c in &mut pixel[..4] {*c *= 100.;}}
+            &scaled[..src.len()]
+        } else {src};
+        transform.apply(source, input_stride, dst, output_stride);
+        if output == 4 {for pixel in dst.chunks_exact_mut(output_stride) {for c in &mut pixel[..4] {*c /= 100.;}}}
     }
+    drop(transform);
     if converted.iter().any(|v| !v.is_finite()) {return Err("ICC transform produced nonfinite samples".into());}
     Ok(Arc::new(converted))
-}
-
-type Handle = *mut c_void;
-struct Api {
-    open: unsafe extern "C" fn(*const c_void, u32) -> Handle,
-    srgb: unsafe extern "C" fn() -> Handle,
-    close: unsafe extern "C" fn(Handle) -> i32,
-    create: unsafe extern "C" fn(Handle, u32, Handle, u32, u32, u32) -> Handle,
-    apply: unsafe extern "C" fn(Handle, *const c_void, *mut c_void, u32),
-    delete: unsafe extern "C" fn(Handle),
-}
-unsafe extern "C" {
-    fn cmsOpenProfileFromMem(bytes: *const c_void, size: u32) -> Handle;
-    fn cmsCreate_sRGBProfile() -> Handle;
-    fn cmsCloseProfile(profile: Handle) -> i32;
-    fn cmsCreateTransform(
-        src: Handle,
-        input: u32,
-        dst: Handle,
-        output: u32,
-        intent: u32,
-        flags: u32,
-    ) -> Handle;
-    fn cmsDoTransform(transform: Handle, input: *const c_void, output: *mut c_void, count: u32);
-    fn cmsDeleteTransform(transform: Handle);
-    fn cmsGetEncodedCMMversion() -> i32;
 }
 
 /// Check the statically packaged color engine.
 /// Args: none. Returns its encoded version or an actionable package-integrity error.
 pub fn runtime_probe() -> Result<i32, String> {
-    let version = unsafe { cmsGetEncodedCMMversion() };
+    let version = omadesign_lcms::encoded_version();
     if version != 2190 {
         return Err(format!(
             "Built-in Little CMS version {version} differs from pinned 2190. Reinstall the complete Omadesign package or rebuild from the pinned vendor sources."
         ));
     }
     Ok(version)
-}
-impl Api {
-    fn load() -> Result<Self, String> {
-        runtime_probe()?;
-        Ok(Self {
-            open: cmsOpenProfileFromMem,
-            srgb: cmsCreate_sRGBProfile,
-            close: cmsCloseProfile,
-            create: cmsCreateTransform,
-            apply: cmsDoTransform,
-            delete: cmsDeleteTransform,
-        })
-    }
 }
 
 pub fn relative_intent() -> u32 {

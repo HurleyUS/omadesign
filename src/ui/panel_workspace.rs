@@ -5,6 +5,7 @@ use eframe::egui::{self, Ui};
 
 pub(super) const PANELS: &[(&str, &str)] = &[
     ("transform", "Transform"),
+    ("properties", "Properties"),
     ("align", "Align"),
     ("pathfinder", "Pathfinder"),
     ("appearance", "Appearance"),
@@ -51,7 +52,7 @@ pub(super) const PANELS: &[(&str, &str)] = &[
     ("compositions", "Compositions"),
     ("scene3d", "3D Scene"),
     ("photo-library", "Photo Library"),
-    ("photo-develop", "Develop"),
+    ("photo-develop", "Photo develop"),
     ("histogram", "Histogram"),
     ("presets", "Presets"),
     ("adjustments", "Adjustments"),
@@ -82,16 +83,16 @@ fn preset(name: &str) -> Workspace {
     let groups = match name {
         "Pixel" => vec![
             right(&["color", "swatches", "gradients", "patterns"], 0.25),
-            right(&["brushes", "transform", "adjustments"], 0.25),
+            right(&["properties", "brushes", "transform", "adjustments"], 0.25),
             right(&["layers", "channels", "paths"], 0.5),
         ],
         "Layout" => vec![
             right(&["layout", "transform", "align"], 0.4),
-            right(&["appearance", "stroke", "variables"], 0.2),
+            right(&["properties", "appearance", "stroke", "variables"], 0.2),
             right(&["layers", "hierarchy", "components"], 0.4),
         ],
         "Motion" => vec![
-            right(&["transform", "keyframes", "appearance"], 0.4),
+            right(&["properties", "transform", "keyframes", "appearance"], 0.4),
             right(&["layers", "compositions", "scene3d"], 0.6),
             group(&["timeline"], Place::Bottom, 220.0, 1.0),
         ],
@@ -102,7 +103,7 @@ fn preset(name: &str) -> Workspace {
         ],
         _ => vec![
             right(&["transform", "align", "pathfinder"], 0.3),
-            right(&["appearance", "stroke", "color", "swatches"], 0.35),
+            right(&["properties", "appearance", "stroke", "color", "swatches"], 0.35),
             right(&["layers", "paths", "channels"], 0.5),
         ],
     };
@@ -119,14 +120,6 @@ fn prepare(book: &mut super::workspace::Book, persona: Persona) {
             .tasks
             .entry(name.into())
             .or_insert_with(|| preset(name));
-        if layout
-            .groups
-            .iter()
-            .flat_map(|g| &g.panels)
-            .any(|p| p == "properties")
-        {
-            *layout = preset(name);
-        }
         layout.normalize(&PANELS.iter().map(|p| p.0).collect::<Vec<_>>());
     }
 }
@@ -211,6 +204,12 @@ pub(super) fn panels(ui: &mut Ui, studio: &mut Studio) -> egui::Rect {
             layout.request_focus(ui.ctx(), "oma-workspace", &panel);
         }
     }
+    let shown: std::collections::HashSet<String> = book
+        .tasks
+        .get(task(studio.persona))
+        .map(|layout| layout.groups.iter().filter_map(|group| group.panels.get(group.active).cloned()).collect())
+        .unwrap_or_default();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("oma-shown-panels"), std::sync::Arc::new(shown)));
     let center = book.tasks.get_mut(task(studio.persona)).unwrap().show(
         ui,
         "oma-workspace",
@@ -251,8 +250,18 @@ fn photo_preset() -> Workspace {
 
 pub(super) fn return_focus(ctx: &egui::Context, studio: &mut Studio) {
     prepare(&mut studio.panel_workspaces, studio.persona);
-    if let Some(layout) = studio.panel_workspaces.tasks.get_mut(task(studio.persona)) {
-        if let Some(panel) = layout.focus.clone() {
+    if let Some(layout) = studio.panel_workspaces.tasks.get_mut(&studio.panel_workspaces.active) {
+        layout.normalize(&PANELS.iter().map(|panel| panel.0).collect::<Vec<_>>());
+        // A pane is only remembered once its tab took focus; when a dialog or
+        // browser closes before that, land on the first docked pane instead
+        // of leaving native focus on nothing.
+        let panel = layout.focus.clone().or_else(|| {
+            layout
+                .groups
+                .iter()
+                .find_map(|group| group.panels.get(group.active).or(group.panels.first()).cloned())
+        });
+        if let Some(panel) = panel {
             layout.request_focus(ctx, "oma-workspace", &panel);
         }
     }
@@ -494,4 +503,11 @@ mod tab_visibility_tests {
         assert_eq!(ctx.memory(|m|m.focused()).map(|id|id.accesskit_id()),Some(id));
         let bounds=node.bounds().unwrap();assert!(bounds.x0>=880.0&&bounds.x1<=1200.0,"the actual active tab must be visible: {bounds:?}");
     }
+}
+
+/// Whether a docked pane is the visible tab of its group this frame.
+/// Args: context and pane ID. Returns true only for the active tab of an open group.
+pub(super) fn shown(ctx: &egui::Context, panel: &str) -> bool {
+    ctx.data(|d| d.get_temp::<std::sync::Arc<std::collections::HashSet<String>>>(egui::Id::new("oma-shown-panels")))
+        .is_some_and(|shown| shown.contains(panel))
 }
