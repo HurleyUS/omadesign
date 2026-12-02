@@ -29,6 +29,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+invoking_root=$(git rev-parse --path-format=absolute --show-toplevel)
+invoking_branch=$(git -C "$invoking_root" symbolic-ref -q --short HEAD || true)
 root=$(git rev-parse --path-format=absolute --git-common-dir)
 root=${root%/.git}
 cd "$root"
@@ -49,7 +51,9 @@ kept() { # $1 = path or branch
   return 1
 }
 protected_branch() {
-  case "$1" in master|main|wip/*|"$main_branch") return 0 ;; esac
+  case "$1" in master|main|wip/*) return 0 ;; esac
+  [ -n "$main_branch" ] && [ "$1" = "$main_branch" ] && return 0
+  [ -n "$invoking_branch" ] && [ "$1" = "$invoking_branch" ] && return 0
   kept "$1"
 }
 merged() { # $1 = commit-ish; true when merged, rebased or squash-merged into base
@@ -86,7 +90,7 @@ inside_worktree() { # true when $1 is inside a registered linked worktree
 echo "== worktrees merged into ${base:0:8}"
 removed_branches=()
 for w in "${worktrees[@]}"; do
-  [ "$w" = "$root" ] && continue
+  [ "$w" = "$root" ] || [ "$w" = "$invoking_root" ] && continue
   branch=${worktree_branch[$w]}
   if [ "$branch" = "__locked__" ] || kept "$w"; then echo "keep (protected): $w"; continue; fi
   if [ -n "$branch" ] && protected_branch "$branch"; then echo "keep (protected branch $branch): $w"; continue; fi
@@ -120,6 +124,7 @@ done < <(git for-each-ref --format='%(refname:short)' refs/heads)
 
 echo "== target/ dirs untouched for ${target_days}+ days"
 for w in "${worktrees[@]}"; do
+  [ "$w" = "$root" ] || [ "$w" = "$invoking_root" ] && continue
   t="$w/target"
   [ -d "$t" ] || continue
   kept "$w" && continue
@@ -131,7 +136,7 @@ done
 echo "== dist/ builds beyond the newest ${dist_keep} versions"
 if [ -d dist ]; then
   mapfile -t versions < <(find dist -maxdepth 1 -name 'omadesign-*' -printf '%f\n' \
-    | sed -E 's/^omadesign-v?([0-9][^-]*(-(nightly|rc|beta|alpha)[^-]*)?)-.*/\1/' | sort -uV)
+    | sed -nE 's/^omadesign-v?([0-9][^-]*(-(nightly|rc|beta|alpha)[^-]*)?)-.*/\1/p' | sort -uV)
   count=${#versions[@]}
   for ((i = 0; i < count - dist_keep; i++)); do
     for f in dist/omadesign-"${versions[$i]}"-* dist/omadesign-v"${versions[$i]}"-*; do
