@@ -63,3 +63,7 @@ node_modules/
 *.profdata
 /profiles/
 *.sqlite-journal
+
+# Cloudflare Workers local state.
+site/.wrangler/
+site/.dev.vars*
