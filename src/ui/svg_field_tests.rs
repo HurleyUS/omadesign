@@ -143,8 +143,8 @@ fn keyboard_svg_pattern_native_selection_scalars_draft_apply_errors_undo_and_reo
 fn keyboard_svg_filter_native_source_respects_graph_owner_lock_and_retires_undo_drafts() {
     let (ctx, mut studio) = imported(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><defs><filter id="f"><feOffset dx="2" dy="3"/></filter></defs><g filter="url(#f)"><rect x="10" y="10" width="40" height="30" fill="red"/></g></svg>"##,
-        "effects",
-        "Effects",
+        "properties",
+        "Properties",
     );
     let index = studio
         .doc

@@ -512,11 +512,19 @@ fn craft_merge_cancel_refusal_and_stale_result_preserve_original_and_redo_withou
     assert_eq!(crate::resources::global().usage().0, used);
     assert_eq!(state(&s), before);
     assert_eq!(s.history.len(), 0);
-    s.doc.layers[0]
-        .filters
-        .items
-        .push(crate::filter::Fx::Blur { std: 1. });
+    // High-depth pixel filters render since 0.6.10; exercise a native compositor refusal
+    // (CMYK vector frame clip) to verify refusal preserves state and leaks no resources.
+    s.doc.color.model = crate::deep_color::cms::Model::Cmyk;
+    let mut frame_layer = Layer::vector("ClipFrame");
+    frame_layer
+        .kind
+        .shapes_mut()
+        .unwrap()
+        .push(crate::layout::make_frame(Pt::ZERO, Pt::splat(16.)));
+    let id = frame_layer.id;
+    s.doc.layers[1] = frame_layer;
     let before = state(&s);
+    let used = crate::resources::global().usage().0;
     assert!(
         s.capture_layer_merge(Kind::Down(id))
             .unwrap()

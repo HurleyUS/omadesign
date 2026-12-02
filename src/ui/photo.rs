@@ -1731,7 +1731,7 @@ mod keyboard_field_tests {
             keys::replace(text, |events| frame(&ctx, &mut studio, events));
         }
         let output = apply_panel(&ctx, &mut studio);
-        keys::focused(&ctx, &output, "Develop");
+        keys::focused(&ctx, &output, "Photo develop");
         assert_eq!(keys::named(&output, "Exposure").0, exposure);
         let group = studio.panel_workspaces.tasks["Photo"]
             .groups
@@ -1771,7 +1771,7 @@ mod keyboard_field_tests {
                         .contains_key("photo-develop")
                 );
             } else {
-                keys::focused(&ctx, &output, "Develop");
+                keys::focused(&ctx, &output, "Photo develop");
             }
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1800,7 +1800,7 @@ mod keyboard_field_tests {
                 .iter()
                 .find(|(_, node)| {
                     node.role() == egui::accesskit::Role::Window
-                        && node.label() == Some("Develop")
+                        && node.label() == Some("Photo develop")
                 })
                 .unwrap()
                 .1
