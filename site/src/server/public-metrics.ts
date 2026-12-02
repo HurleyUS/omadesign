@@ -10,11 +10,14 @@ const PRODUCT_HUNT_CAPTURED = { upvotes: 63, users: 28, at: "2026-09-24" };
 const PRODUCT_ID = "1313169";
 const PACKAGE = /^omadesign-.+-(?:aarch64|x86_64)-unknown-linux-gnu\.tar\.gz$/;
 // Workers share egress IPs, so unauthenticated GitHub calls hit the 60/hour limit; GITHUB_TOKEN lifts it.
-const GH = {
-  Accept: "application/vnd.github+json",
-  "User-Agent": "Omadesign release statistics",
-  ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
-};
+function githubHeaders(): Record<string, string> {
+  const token = typeof process !== "undefined" ? process.env?.GITHUB_TOKEN : undefined;
+  return {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "Omadesign release statistics",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
 const number = new Intl.NumberFormat("en-US");
 
 type Release = { draft?: boolean; assets?: { name: string; download_count: number }[] };
@@ -110,7 +113,7 @@ function body(downloads: number, users: number | null, upvotes: number | null, s
 }
 
 async function githubJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, { headers: GH, signal: AbortSignal.timeout(8000) });
+  const response = await fetch(url, { headers: githubHeaders(), signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error("GitHub unavailable");
   return await response.json() as T;
 }
