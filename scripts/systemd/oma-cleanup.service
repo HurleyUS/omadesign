@@ -4,7 +4,7 @@ Description=omadesign merged worktree, branch and build-output cleanup
 
 [Service]
 Type=oneshot
-# %h is the user's home directory; the installer rewrites the checkout path.
+# %h is the user's home directory; the installer rewrites WorkingDirectory= and ExecStart=.
 WorkingDirectory=%h/Projects/omadesign
 ExecStart=/usr/bin/env bash scripts/oma-cleanup.sh --apply
 Nice=10
