@@ -209,7 +209,7 @@ omadesign --convert artwork.oma --output artwork.pdf
 
 ```sh
 cargo run --release --bin omadesign
-cargo test
+cargo test --workspace --lib
 ./scripts/release.sh
 ```
 

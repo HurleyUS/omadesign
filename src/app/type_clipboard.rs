@@ -33,6 +33,7 @@ impl Studio {
         }
         #[cfg(test)]
         {
+            let _guard = type_style::use_test_clipboard();
             let _ = sender.send(type_style::read(payload));
         }
         self.type_paste_jobs.push(TypePasteJob {

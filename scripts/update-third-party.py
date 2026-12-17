@@ -21,10 +21,30 @@ def intern(text):
         texts.append(text)
     return texts.index(text)
 
+FIRST_PARTY_WORKSPACE_CRATES = frozenset({
+    "omadesign-core",
+    "omadesign-scene3d",
+    "omadesign-ml",
+    "omadesign-engine",
+    "omadesign-plugins",
+    "omadesign-clipboard",
+    "omadesign-content",
+})
+crates_dir = (root / "crates").resolve()
+skipped_first_party = set()
+
 components = []
 for item in raw["crates"]:
     package = item["package"]
     if package["name"] == "omadesign":
+        continue
+    if (
+        package["name"] in FIRST_PARTY_WORKSPACE_CRATES
+        and "source" in package
+        and package["source"] is None
+        and Path(package["manifest_path"]).resolve().is_relative_to(crates_dir)
+    ):
+        skipped_first_party.add(package["name"])
         continue
     notices = []
     for license in raw["licenses"]:
@@ -51,6 +71,13 @@ for item in raw["crates"]:
     if not notices:
         raise SystemExit(f"No license text for {package['name']}")
     components.append({"name": package["name"], "version": package["version"], "license": package.get("license") or item["license"], "authors": package["authors"], "copyright": copyright_lines, "repository": package.get("repository"), "notices": sorted(set(notices))})
+
+if skipped_first_party != FIRST_PARTY_WORKSPACE_CRATES:
+    missing = sorted(FIRST_PARTY_WORKSPACE_CRATES - skipped_first_party)
+    extra = sorted(skipped_first_party - FIRST_PARTY_WORKSPACE_CRATES)
+    raise SystemExit(
+        f"Unexpected first-party workspace crate skip set: missing={missing}, extra={extra}"
+    )
 
 result = {"format": 1, "generator": "cargo-about 0.9.2 / scripts/update-third-party.py", "cargo_lock_sha256": hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest(), "components": components, "texts": texts}
 destination = root / "vendor/rust-notices/licenses.json"

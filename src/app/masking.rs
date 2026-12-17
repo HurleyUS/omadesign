@@ -2,12 +2,7 @@ use super::*;
 use crate::artwork_mask::{ArtworkMask, MaskMode, MaskSource};
 use crate::document::Pixels;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SelectionSpace {
-    pub w: u32,
-    pub h: u32,
-    pub transform: tiny_skia::Transform,
-}
+pub use omadesign_core::selection_space::SelectionSpace;
 
 /// The same-space case borrows the source. A transformed mask shares one
 /// cached allocation across all dabs instead of resampling and copying it.

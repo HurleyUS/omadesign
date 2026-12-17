@@ -1,0 +1,19 @@
+[package]
+name = "omadesign-core"
+version = "0.6.10"
+edition = "2024"
+license = "MIT"
+description = "Core foundational primitives, color, palettes, tools, memory admission, and atomic I/O for Omadesign"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+ecolor = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny-skia = { workspace = true }
+
+[lints]
+workspace = true

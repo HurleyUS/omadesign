@@ -7,7 +7,7 @@ Build and contribute to the native Linux app.
 ```sh
 git clone https://github.com/michaelmonetized/omadesign.git
 cd omadesign
-cargo test
+cargo test --workspace --lib
 cargo run --release --bin omadesign
 ```
 
@@ -22,18 +22,19 @@ GitHub cache/artifact storage, or Blacksmith for Rust builds.
 ### Layout
 
 ```
+crates/
+  omadesign-core/       shared ids, color, palettes, tools, resources, atomic I/O
+  omadesign-engine/     headless document, geom, layout, compositor, paint, photo,
+                        text, typography, formats, svg, project, brushes, brand
+  omadesign-scene3d/    3D model import, scene composition, software renderer
+  omadesign-ml/         offline ONNX Runtime inference, background removal, upscale
+  omadesign-plugins/    sandboxed Lua 5.4 extension runtime, CLI, installer
+  omadesign-clipboard/  native OS clipboard and rich type-style clipboard
+  omadesign-content/    templates, presets, icon shape browser, Google Fonts
+  omadesign-lcms/       Little CMS 2.19 FFI bridge (isolated unsafe)
+  omadesign-libraw/     LibRaw 0.22.2 FFI bridge (isolated unsafe)
 src/
-  geom.rs         points, bounds, Bézier, hit testing     (no UI)
-  document.rs     layers, shapes, command history
-  layout.rs       frames, auto-stack, constraints
-  cloud.rs        opt-in sync, comments, showcase publish
-  compositor.rs   tiny-skia renderer + PNG/JPEG export
-  paint.rs        brush, erase, smudge, clone, fill, wand
-  photo.rs        develop pipeline + histograms
-  trace.rs        raster to vector (threshold and color)
-  boolean.rs      union / subtract / intersect / xor
-  text.rs         rustybuzz OpenType + glyph outlines
-  tools.rs        personas, tools, shortcut table
+  lib.rs          workspace re-exports and thin root facades
   app.rs          studio state and document commands
   app/
     tabs.rs       document ownership and tab switching
@@ -65,7 +66,7 @@ Keep file and network work outside the frame loop. Tab switches transfer documen
 
 ### Pull requests
 
-1. `cargo test` is green.
+1. `cargo test --workspace --lib` is green.
 2. If you touched UI, say how you verified it (run the app; there is no browser here).
 3. If you added a command, it has an undo.
 4. Do not bump the version unless you are cutting a release.

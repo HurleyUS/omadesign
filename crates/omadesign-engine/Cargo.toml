@@ -1,0 +1,55 @@
+[package]
+name = "omadesign-engine"
+version = "0.6.10"
+edition = "2024"
+license = "MIT"
+description = "Headless document, geometry, typography, layout, compositing, motion, interchange, and photo engine for Omadesign"
+publish = false
+
+[features]
+test-support = ["omadesign-core/test-support", "omadesign-affinity/synth"]
+
+[dependencies]
+ab_glyph = { workspace = true }
+base64 = { workspace = true }
+bytemuck = { workspace = true }
+flate2 = { workspace = true }
+geo = { workspace = true }
+hyphenation = { workspace = true }
+image = { workspace = true }
+lopdf = { workspace = true }
+omadesign-affinity = { path = "../../vendor/affinity" }
+omadesign-core = { path = "../omadesign-core" }
+omadesign-lcms = { path = "../omadesign-lcms" }
+omadesign-libraw = { path = "../omadesign-libraw" }
+omadesign-ml = { path = "../omadesign-ml" }
+omadesign-scene3d = { path = "../omadesign-scene3d" }
+png = { workspace = true }
+rayon = { workspace = true }
+resvg = { workspace = true }
+roxmltree = { workspace = true }
+rustybuzz = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+simplecss = { workspace = true }
+subsetter = { workspace = true }
+tiff = { workspace = true }
+tiny-skia = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-linebreak = { workspace = true }
+unicode-segmentation = { workspace = true }
+url = { workspace = true }
+usvg = { workspace = true }
+zip = { workspace = true }
+zstd = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
+[dev-dependencies]
+omadesign-affinity = { path = "../../vendor/affinity", features = ["synth"] }
+omadesign-core = { path = "../omadesign-core", features = ["test-support"] }
+
+[lints]
+workspace = true

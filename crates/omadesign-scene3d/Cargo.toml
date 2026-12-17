@@ -1,0 +1,19 @@
+[package]
+name = "omadesign-scene3d"
+version = "0.6.10"
+edition = "2024"
+license = "MIT"
+description = "3D model import, scene composition, animation, and software rendering for Omadesign"
+publish = false
+
+[dependencies]
+base64 = { workspace = true }
+flate2 = { workspace = true }
+image = { workspace = true }
+omadesign-core = { path = "../omadesign-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny-skia = { workspace = true }
+
+[lints]
+workspace = true

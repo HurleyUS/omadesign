@@ -1,0 +1,20 @@
+[package]
+name = "omadesign-ml"
+version = "0.6.10"
+edition = "2024"
+license = "MIT"
+description = "Offline ONNX Runtime inference, background removal, and image upscaling for Omadesign"
+publish = false
+
+[dependencies]
+image = { workspace = true }
+omadesign-core = { path = "../omadesign-core" }
+ort = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tiny-skia = { workspace = true }
+ureq = { workspace = true }
+
+[lints]
+workspace = true

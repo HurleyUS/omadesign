@@ -618,6 +618,8 @@ impl Default for Studio {
 
 impl Studio {
     pub fn new() -> Self {
+        #[cfg(test)]
+        crate::clipboard::type_style::force_test_clipboard();
         let mut s = Self {
             agent: Default::default(),
             doc: Document::new("Untitled", 1280.0, 800.0, 72.0),

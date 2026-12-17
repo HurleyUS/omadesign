@@ -543,6 +543,8 @@ impl Studio {
                 if let Some(run)=self.selected_type() {
                     let copied=crate::clipboard::type_style::RichText::from_run(&run,lo,hi);
                     #[cfg(test)]
+                    let _guard = crate::clipboard::type_style::use_test_clipboard();
+                    #[cfg(test)]
                     ctx.copy_text(copied.text.clone());
                     if let Err(error)=crate::clipboard::type_style::write(&copied) {
                         ctx.copy_text(copied.text.clone()); self.status=error;

@@ -1,0 +1,22 @@
+[package]
+name = "omadesign-plugins"
+version = "0.6.10"
+edition = "2024"
+license = "MIT"
+description = "Sandboxed Lua 5.4 extension runtime, CLI, and installer for Omadesign"
+publish = false
+
+[dependencies]
+mlua = { workspace = true }
+omadesign-core = { path = "../omadesign-core" }
+omadesign-engine = { path = "../omadesign-engine" }
+roxmltree = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+omadesign-core = { path = "../omadesign-core", features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -2949,28 +2949,114 @@ name = "omadesign"
 version = "0.6.10"
 dependencies = [
  "ab_glyph",
- "arboard",
  "base64",
- "bytemuck",
  "eframe",
  "flate2",
- "geo",
- "hyphenation",
  "image",
  "lopdf",
- "mlua",
- "omadesign-affinity",
- "omadesign-lcms",
- "omadesign-libraw",
- "ort",
+ "omadesign-clipboard",
+ "omadesign-content",
+ "omadesign-core",
+ "omadesign-engine",
+ "omadesign-ml",
+ "omadesign-plugins",
+ "omadesign-scene3d",
  "png",
- "rayon",
  "resvg",
  "rfd",
  "roxmltree 0.21.1",
  "rustix 1.1.4",
  "rustybuzz",
  "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tiny-skia 0.12.0",
+ "ureq",
+ "url",
+ "usvg",
+ "wl-clipboard-rs",
+ "x11-clipboard",
+]
+
+[[package]]
+name = "omadesign-affinity"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "image",
+ "zstd",
+]
+
+[[package]]
+name = "omadesign-clipboard"
+version = "0.6.10"
+dependencies = [
+ "arboard",
+ "base64",
+ "image",
+ "omadesign-core",
+ "omadesign-engine",
+ "roxmltree 0.21.1",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "tiny-skia 0.12.0",
+ "url",
+ "usvg",
+ "wl-clipboard-rs",
+ "x11-clipboard",
+ "x11rb",
+]
+
+[[package]]
+name = "omadesign-content"
+version = "0.6.10"
+dependencies = [
+ "ab_glyph",
+ "omadesign-core",
+ "omadesign-engine",
+ "rustybuzz",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "omadesign-core"
+version = "0.6.10"
+dependencies = [
+ "ecolor",
+ "serde",
+ "serde_json",
+ "tiny-skia 0.12.0",
+]
+
+[[package]]
+name = "omadesign-engine"
+version = "0.6.10"
+dependencies = [
+ "ab_glyph",
+ "base64",
+ "bytemuck",
+ "flate2",
+ "geo",
+ "hyphenation",
+ "image",
+ "lopdf",
+ "omadesign-affinity",
+ "omadesign-core",
+ "omadesign-lcms",
+ "omadesign-libraw",
+ "omadesign-ml",
+ "omadesign-scene3d",
+ "png",
+ "rayon",
+ "resvg",
+ "roxmltree 0.21.1",
+ "rustix 1.1.4",
+ "rustybuzz",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2981,23 +3067,9 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
- "ureq",
  "url",
  "usvg",
- "wl-clipboard-rs",
- "x11-clipboard",
- "x11rb",
  "zip",
- "zstd",
-]
-
-[[package]]
-name = "omadesign-affinity"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "flate2",
- "image",
  "zstd",
 ]
 
@@ -3017,6 +3089,46 @@ dependencies = [
  "libz-sys",
  "mozjpeg-sys",
  "tar",
+]
+
+[[package]]
+name = "omadesign-ml"
+version = "0.6.10"
+dependencies = [
+ "image",
+ "omadesign-core",
+ "ort",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tiny-skia 0.12.0",
+ "ureq",
+]
+
+[[package]]
+name = "omadesign-plugins"
+version = "0.6.10"
+dependencies = [
+ "mlua",
+ "omadesign-core",
+ "omadesign-engine",
+ "roxmltree 0.21.1",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
+name = "omadesign-scene3d"
+version = "0.6.10"
+dependencies = [
+ "base64",
+ "flate2",
+ "image",
+ "omadesign-core",
+ "serde",
+ "serde_json",
+ "tiny-skia 0.12.0",
 ]
 
 [[package]]

@@ -95,7 +95,8 @@ Lua arrays start at **1**. Document layer indexes and pixel coordinates start at
 **0**. Shape IDs are integers. Gesture points are in document coordinates.
 Geometry and fill tables use the native tagged JSON representation. Inspect an
 example with `omadesign --inspect document.oma`, or see the source types in
-`src/geom.rs`, `src/document.rs`, and `src/filter.rs`.
+`crates/omadesign-engine/src/geom.rs`, `crates/omadesign-engine/src/document.rs`,
+and `crates/omadesign-engine/src/filter.rs`.
 
 ## Host API
 
@@ -231,6 +232,6 @@ named folder under `plugins/`, and open a pull request. Include:
   document edits undo in one step. Test batches in a new output folder.
 
 Keep manifest discovery fast and free of side effects. See
-`plugins/studio-starter` and `src/plugins/tests.rs` for complete examples and host
-regression coverage. Propose host API additions in an issue or PR; do not depend
-on unexposed app internals.
+`plugins/studio-starter` and `crates/omadesign-plugins/src/plugins/tests.rs` for
+complete examples and host regression coverage. Propose host API additions in an
+issue or PR; do not depend on unexposed app internals.

@@ -2,7 +2,7 @@
 use crate::palette::Palette;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::Instant,
 };
@@ -147,30 +147,7 @@ impl Libraries {
     }
 }
 /// Read and fingerprint the same bounded bytes, including same-size external edits.
-pub fn palette_bytes(path: &Path) -> Result<Option<(Vec<u8>, u64)>, String> {
-    use std::{
-        hash::{Hash, Hasher},
-        io::Read,
-    };
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
-    };
-    let mut data = Vec::new();
-    file.take(crate::palette::MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-    if data.len() > crate::palette::MAX_FILE_BYTES {
-        return Err("Palette file is larger than 4 MiB".into());
-    }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    data.hash(&mut h);
-    Ok(Some((data, h.finish())))
-}
-pub fn file_stamp(path: &Path) -> Result<Option<u64>, String> {
-    Ok(palette_bytes(path)?.map(|(_, stamp)| stamp))
-}
+pub use omadesign_core::atomic_io::{file_stamp, palette_bytes};
 pub fn project_folder(source: &Source) -> Option<PathBuf> {
     if let Some(folder) = &source.folder {
         return Some(folder.clone());

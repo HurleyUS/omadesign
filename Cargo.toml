@@ -1,9 +1,22 @@
 [workspace]
-# The application crate stays at the root. Native bridges live in their own
-# crates so their C/C++ builds cache independently of app edits (#486).
-# vendor/affinity joins as a path dependency of the app; the patched upstream
-# crates in vendor/ (eframe, egui-winit, winit, resvg, usvg) are not members.
-members = [".", "crates/omadesign-lcms", "crates/omadesign-libraw"]
+# The application crate stays at the root. Pure-Rust domain crates and native
+# FFI bridges live under crates/ so they build in parallel and cache
+# independently of UI/app edits (#486).
+# vendor/affinity joins as a path dependency of omadesign-engine; the patched
+# upstream crates in vendor/ (eframe, egui-winit, winit, resvg, usvg) are not
+# workspace members.
+members = [
+    ".",
+    "crates/omadesign-lcms",
+    "crates/omadesign-libraw",
+    "crates/omadesign-core",
+    "crates/omadesign-scene3d",
+    "crates/omadesign-ml",
+    "crates/omadesign-engine",
+    "crates/omadesign-plugins",
+    "crates/omadesign-clipboard",
+    "crates/omadesign-content",
+]
 exclude = ["vendor"]
 resolver = "3"
 
@@ -32,63 +45,44 @@ path = "src/bin/gen_media.rs"
 oma-ui-egui032 = []
 
 [dependencies]
-bytemuck = "1.25"
-omadesign-affinity = { path = "vendor/affinity" }
-omadesign-lcms = { path = "crates/omadesign-lcms" }
-omadesign-libraw = { path = "crates/omadesign-libraw" }
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-27"] }
-sha2 = "0.10"
-tiff = "0.11.3"
-png = "0.18"
-zstd = "0.13"
-mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
-ab_glyph = "0.2.32"
-base64 = "0.22"
-eframe = "0.36.1"
-geo = "0.33.1"
-ureq = { version = "2.10", features = ["tls"] }
-url = "2.5"
-image = { version = "0.25", default-features = false, features = [
-    "png",
-    "jpeg",
-    "webp",
-    "bmp",
-    "gif",
-    "tiff",
-] }
-rayon = "1.10"
-rustybuzz = "0.20"
-subsetter = { version = "=0.2.6", default-features = false, features = ["variable-fonts"] }
-unicode-linebreak = "0.1"
-hyphenation = { version = "0.8.4", features = ["embed_en-us"] }
-unicode-segmentation = "1.13"
-unicode-bidi = "0.3"
-rfd = "0.15"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-semver = "1"
-tiny-skia = "0.12.0"
-flate2 = "1"
-roxmltree = "0.21"
-simplecss = "0.2"
-usvg = "0.47"
-resvg = "0.47"
-lopdf = { version = "0.44", default-features = false }
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
-
-arboard = "3.6.1"
+ab_glyph = { workspace = true }
+base64 = { workspace = true }
+eframe = { workspace = true }
+flate2 = { workspace = true }
+image = { workspace = true }
+omadesign-clipboard = { path = "crates/omadesign-clipboard" }
+omadesign-content = { path = "crates/omadesign-content" }
+omadesign-core = { path = "crates/omadesign-core" }
+omadesign-engine = { path = "crates/omadesign-engine" }
+omadesign-ml = { path = "crates/omadesign-ml" }
+omadesign-plugins = { path = "crates/omadesign-plugins" }
+omadesign-scene3d = { path = "crates/omadesign-scene3d" }
+resvg = { workspace = true }
+rfd = { workspace = true }
+rustybuzz = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tiny-skia = { workspace = true }
+ureq = { workspace = true }
+url = { workspace = true }
+usvg = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-wl-clipboard-rs = "0.9.3"
-x11-clipboard = "0.9.3"
-x11rb = "0.13.2"
+wl-clipboard-rs = { workspace = true }
+x11-clipboard = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs"] }
-
+rustix = { workspace = true }
 
 [dev-dependencies]
-omadesign-affinity = { path = "vendor/affinity", features = ["synth"] }
+lopdf = { workspace = true }
+omadesign-clipboard = { path = "crates/omadesign-clipboard", features = ["test-support"] }
+omadesign-core = { path = "crates/omadesign-core", features = ["test-support"] }
+omadesign-engine = { path = "crates/omadesign-engine", features = ["test-support"] }
+png = { workspace = true }
+roxmltree = { workspace = true }
 
 
 # winit 0.30 only emits PinchGesture on macOS/iOS. This tree adds Wayland
@@ -115,11 +109,62 @@ debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
 
-# The application crate has no unsafe code. It lives only in the FFI bridge
-# crates (crates/omadesign-lcms, crates/omadesign-libraw), where every block
-# carries a `// SAFETY:` comment (#486).
-[lints.rust]
+# Pure-Rust workspace crates have no unsafe code. Unsafe lives only in the
+# FFI bridge crates (crates/omadesign-lcms, crates/omadesign-libraw), where
+# every block carries a `// SAFETY:` comment (#486).
+[workspace.lints.rust]
 unsafe_code = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+
+[workspace.dependencies]
+ab_glyph = "0.2.32"
+arboard = "3.6.1"
+base64 = "0.22"
+bytemuck = "1.25"
+ecolor = { version = "0.36.1", default-features = false, features = ["bytemuck"] }
+eframe = "0.36.1"
+flate2 = "1"
+geo = "0.33.1"
+hyphenation = { version = "0.8.4", features = ["embed_en-us"] }
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "bmp",
+    "gif",
+    "tiff",
+] }
+lopdf = { version = "0.44", default-features = false }
+mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-27"] }
+png = "0.18"
+rayon = "1.10"
+resvg = "0.47"
+rfd = "0.15"
+roxmltree = "0.21"
+rustix = { version = "1.1", features = ["fs"] }
+rustybuzz = "0.20"
+semver = "1"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+sha2 = "0.10"
+simplecss = "0.2"
+subsetter = { version = "=0.2.6", default-features = false, features = ["variable-fonts"] }
+tiff = "0.11.3"
+tiny-skia = "0.12.0"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1.13"
+ureq = { version = "2.10", features = ["tls"] }
+url = "2.5"
+usvg = "0.47"
+wl-clipboard-rs = "0.9.3"
+x11-clipboard = "0.9.3"
+x11rb = "0.13.2"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+zstd = "0.13"
+
+[lints]
+workspace = true

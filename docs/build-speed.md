@@ -10,7 +10,7 @@ Findings and changes from the 2026-10-23 build audit (#486). For worktree, `targ
 | aarch64 links use the rust-lld bundled with rustup | `.cargo/config.toml`, `scripts/aarch64-lld-cc` | `touch src/qa_env.rs && cargo test --lib --no-run` on m1pro16: GNU ld 26.0 s / 25.2 s, lld 13.7 s / 13.0 s / 13.0 s (about 2x). |
 | LibRaw `*_ph.cpp` placeholder stubs are no longer compiled | `crates/omadesign-libraw/build.rs` | Removes duplicate placeholder symbols and their compile time. |
 | `brush_qa` compile fix (later retired) | `src/bin/brush_qa.rs` (fixed in `9031f7d`, retired in `9d56fc1`) | Unblocked `cargo build --bins` during the audit; the replay binary was subsequently removed. |
-| Cargo workspace with the native bridges in their own crates | `Cargo.toml`, `crates/omadesign-lcms`, `crates/omadesign-libraw` | Little CMS and LibRaw (plus the C++ bridge) build in their own crates, in parallel with the app's dependencies, and their objects are cached apart from app edits. The app crate itself no longer contains `unsafe`. |
+| Cargo workspace with native bridges and 7 pure-Rust domain crates | `Cargo.toml`, `crates/omadesign-{lcms,libraw,core,scene3d,ml,engine,plugins,clipboard,content}` | Little CMS, LibRaw, core primitives, 3D scene rendering, ML (`ort`), the headless engine, Lua plugins (`mlua`), native clipboard (`arboard`/`x11rb`), and content libraries build as separate workspace crates, cutting root `omadesign` LOC roughly in half and caching domain builds apart from UI/app edits. Pure-Rust crates deny `unsafe`; `unsafe` lives only in `omadesign-lcms` and `omadesign-libraw`. |
 
 ### Linker wrapper
 
@@ -21,14 +21,23 @@ x86_64 is unchanged because it already uses a fast linker.
 
 ## Workspace layout
 
-- `.` is the `omadesign` application crate (lib, `omadesign` and QA binaries).
+The workspace comprises 11 crates (10 explicit `[workspace] members` plus `vendor/affinity` joined by path):
+
+- `.` is the `omadesign` application crate (lib re-exporting workspace domains, desktop UI, `app/`, `omadesign` and QA binaries).
 - `crates/omadesign-lcms` compiles `vendor/lcms2` and owns the `Profile` and `Transform` handles.
 - `crates/omadesign-libraw` compiles `vendor/libraw` and `crates/omadesign-libraw/src/bridge.cpp`, and exposes `decode` with a `Host` trait for cancellation, progress and memory admission.
-- `vendor/affinity` is automatically included by Cargo as a workspace member because the app depends on it by path (verified with `cargo metadata --no-deps`), so `--workspace` also runs its tests. The patched upstream crates in `vendor/` (eframe, egui-winit, winit, resvg, usvg) are not members and build only as dependencies.
+- `crates/omadesign-core` holds foundational primitives (`id`, `resources`, `color`, `palette`, `tools`, `atomic_io`, `preset_file`, `selection_space`, and dev-only `test_support`).
+- `crates/omadesign-scene3d` owns 3D model import, scene composition, animation, and software rendering.
+- `crates/omadesign-ml` isolates ONNX Runtime (`ort`), background removal, and upscaling.
+- `crates/omadesign-engine` owns the headless document, vector geometry, typography, layout, compositing, motion, interchange, photo, brushes, and brand engine (zero `eframe`/`egui`/`rfd`/`mlua`/`arboard` dependencies).
+- `crates/omadesign-plugins` isolates the sandboxed Lua 5.4 (`mlua`) extension runtime, CLI, and installer.
+- `crates/omadesign-clipboard` isolates native OS clipboard (`arboard`, Wayland/X11) and rich type-style clipboard transport.
+- `crates/omadesign-content` holds starter templates, layout demos, presets, icon shape browser, and Google Fonts catalog.
+- `vendor/affinity` (`omadesign-affinity`) is automatically included by Cargo as a workspace member because `omadesign-engine` depends on it by path (verified with `cargo metadata --no-deps`), so `--workspace` also runs its tests. The patched upstream crates in `vendor/` (eframe, egui-winit, winit, resvg, usvg) are not members and build only as dependencies.
 
 Run the suite across the workspace with `cargo test --workspace --lib`.
 
 ## Not done yet
 
-- **Split the application crate into domain crates.** Consolidation (`4788843`) and the native-bridge workspace crates have landed on `master`, but the app itself is still one crate. It is 53% of build time and leaves about half the cores idle. This is the biggest remaining build-speed win and a multi-week effort requiring full local builds.
+- **Further split `omadesign-engine` if needed.** The initial 11-crate split cut root `omadesign` roughly in half and isolated C/C++ FFI, `ort`, `mlua`, `arboard`, 3D, and content crates from UI edits; subdividing `omadesign-engine` further is optional future work.
 - **Opt-in weekly cleanup timer on `m1pro16`.** After reviewing a preview of the real worktree set and adding any keepers to `.oma-cleanup.keep`, enable `oma-cleanup.timer` via `scripts/install-cleanup-timer.sh` (see [docs/cleanup.md](cleanup.md)).
