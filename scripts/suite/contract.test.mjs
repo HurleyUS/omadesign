@@ -58,6 +58,58 @@ test('affected lane includes rename/deletion old paths, shared changes and unkno
   assert.deepEqual(select({...i,fixtures:[f,cross]},'affected',['unmapped.rs'],'editbay').ids,['vector']);
 });
 
+test('real suite index maps post-split workspace crate paths and fails closed on unmapped crates', () => {
+  const realIndex = validate(JSON.parse(fs.readFileSync(path.join(root, 'qualification/suite/index.json'), 'utf8')));
+  const mappedCases = [
+    ['crates/omadesign-engine/src/formats/psd.rs', ['oma-layered-psd', 'oma-layered-psb']],
+    ['crates/omadesign-engine/src/formats/psd/parse.rs', ['oma-layered-psd', 'oma-layered-psb']],
+    ['src/formats/psd/fixtures/independent-rle.psd', ['oma-layered-psd', 'oma-layered-psb']],
+    ['crates/omadesign-engine/src/formats/openraster.rs', ['oma-layered-ora']],
+    ['src/formats/openraster/fixtures/independent.ora', ['oma-layered-ora']],
+    ['crates/omadesign-engine/src/formats/svg.rs', ['oma-vector-masks']],
+    ['crates/omadesign-engine/src/formats/pdf.rs', ['oma-pdf-rectangle']],
+    ['crates/omadesign-engine/src/formats/pdf/parse.rs', ['oma-pdf-rectangle']],
+    [
+      'crates/omadesign-engine/src/formats/suite_qualification.rs',
+      ['oma-layered-psd', 'oma-layered-psb', 'oma-layered-ora', 'oma-vector-masks', 'oma-pdf-rectangle'],
+    ],
+  ];
+  for (const [changedPath, expectedIds] of mappedCases) {
+    const result = select(realIndex, 'affected', [changedPath], 'omadesign');
+    assert.deepEqual(result.ids, expectedIds, changedPath);
+    assert.equal(result.full, false, changedPath);
+    assert.equal(result.reason, 'mapped old and new changed paths', changedPath);
+  }
+  const allOmadesignIds = realIndex.fixtures.filter(item => item.product === 'omadesign').map(item => item.id);
+  for (const unmappedPath of [
+    'crates/omadesign-engine/src/document.rs',
+    'crates/omadesign-lcms/src/lib.rs',
+    'crates/omadesign-libraw/src/lib.rs',
+    'src/formats/svg.rs',
+  ]) {
+    const result = select(realIndex, 'affected', [unmappedPath], 'omadesign');
+    assert.deepEqual(result.ids, allOmadesignIds, unmappedPath);
+    assert.equal(result.full, true, unmappedPath);
+  }
+  const rawCohort = realIndex.cohorts.find(c => c.id === 'raw-camera');
+  assert.ok(rawCohort, 'raw-camera cohort must exist');
+  for (const rawPath of [
+    'crates/omadesign-engine/src/formats/raw.rs',
+    'crates/omadesign-engine/src/formats/raw/tests.rs',
+    'crates/omadesign-libraw/src/lib.rs',
+    'crates/omadesign-libraw/src/bridge.cpp',
+    'crates/omadesign-engine/src/photo/raw_photo.rs',
+    'src/formats/raw.rs',
+    'src/formats/raw/synthetic.dng',
+  ]) {
+    assert.equal(
+      rawCohort.affected.some(prefix => rawPath.startsWith(prefix)),
+      true,
+      `raw-camera affected must match ${rawPath}`
+    );
+  }
+});
+
 test('one regression fails regardless of another fixture improving; newer failures survive old passes', () => {
   const other = {...f,id:'second'};
   const second = {...pass,fixture:other.id,contract:hash(canonical(other))};

@@ -116,7 +116,7 @@ debug = "line-tables-only"
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
-undocumented_unsafe_blocks = "warn"
+undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 ab_glyph = "0.2.32"

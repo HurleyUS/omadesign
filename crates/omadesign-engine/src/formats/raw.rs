@@ -218,7 +218,7 @@ pub(crate) fn decode_reserved(
             .is_none_or(|bytes| bytes > isize::MAX as u64)
         || native.bits != 16
         || !matches!(native.colors, 1 | 3)
-        || native.data_size != count * u64::from(native.colors) * 2
+        || native.data_size() != count * u64::from(native.colors) * 2
     {
         return Err("The RAW decoder returned an invalid pixel buffer".into());
     }
@@ -240,7 +240,7 @@ pub(crate) fn decode_reserved(
             if index % 65536 == 0 {
                 cancel.check()?;
             }
-            let value = u16::from_ne_bytes([sample[0], sample[1]]);
+            let value = u16::from_ne_bytes(*sample);
             pixels.extend([value; 3]);
         }
     }
@@ -394,7 +394,7 @@ pub fn decode_sensor(bytes: &[u8], cancel: &Cancellation) -> Result<SensorImage,
     let lease = decoded.lease.clone();
     let count = u64::from(native.width) * u64::from(native.height);
     if count == 0
-        || count.checked_mul(2) != Some(native.data_size)
+        || count.checked_mul(2) != Some(native.data_size())
         || native.colors != 1
         || native.bits != 16
     {

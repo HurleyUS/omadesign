@@ -17,4 +17,4 @@ flate2 = "1"
 tar = "0.4"
 
 [lints.clippy]
-undocumented_unsafe_blocks = "warn"
+undocumented_unsafe_blocks = "deny"

@@ -49,11 +49,11 @@ fn main() {
     assert!(notes.is_empty(), "{notes:?}");
     doc.layers.push(Layer::placed_raster(
         "Native brush samples",
-        Pixels::from_pixmap(&ink),
+        Pixels::from_pixmap(&ink).unwrap(),
         Pt::ZERO,
         Pt::new(1600., 1000.),
     ));
-    doc.layers.push(Layer::raster("Your marks", 1600, 1000));
+    doc.layers.push(Layer::raster("Your marks", 1600, 1000).unwrap());
     doc.workspace = Some(Persona::Pixel);
     fs::write(
         root.join("pixel.oma"),

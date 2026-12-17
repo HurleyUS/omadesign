@@ -11,4 +11,4 @@ links = "omadesign_lcms2"
 cc = { version = "1", features = ["parallel"] }
 
 [lints.clippy]
-undocumented_unsafe_blocks = "warn"
+undocumented_unsafe_blocks = "deny"

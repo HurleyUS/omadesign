@@ -11,6 +11,12 @@ fn main() {
         .include(vendor.join("include"))
         .include(vendor.join("src"))
         .define("CMS_STATIC", None);
+    // Avoid the unlocked static-buffer `gmtime()` fallback in `cmsplugin.c`.
+    if std::env::var_os("CARGO_CFG_UNIX").is_some() {
+        build.define("HAVE_GMTIME_R", None);
+    } else if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        build.define("HAVE_GMTIME_S", None);
+    }
     let mut sources = fs::read_dir(vendor.join("src"))
         .expect("vendored Little CMS sources")
         .map(|e| e.expect("Little CMS source entry").path())
