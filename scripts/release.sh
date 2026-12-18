@@ -73,6 +73,26 @@ if [ "$BUILD" = 1 ]; then
   done
 fi
 
+check_glibc_versions() {
+  label="$1"
+  versions_text="$2"
+  glibc_versions="$(printf '%s\n' "$versions_text" | sed -n 's/.*Name: \(GLIBC_[^ ]*\).*/\1/p')"
+  if [ -z "$glibc_versions" ]; then
+    echo "refusing to ship $label: no required glibc versions found" >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$glibc_versions" | awk -F '[_.]' '
+    NF < 3 || $1 != "GLIBC" { exit 1 }
+    { for (i = 2; i <= NF; i++) if ($i !~ /^[0-9]+$/) exit 1 }
+    $2 > 2 || ($2 == 2 && $3 > 35) { exit 1 }
+    $2 == 2 && $3 == 35 { for (i = 4; i <= NF; i++) if ($i > 0) exit 1 }
+  '; then
+    echo "refusing to ship $label: requires glibc newer than 2.35 or an unsupported ABI" >&2
+    printf '%s\n' "$glibc_versions" >&2
+    exit 1
+  fi
+}
+
 package() {
   target_dir="$1"
   triple="$2"
@@ -91,25 +111,30 @@ package() {
     echo "could not inspect native dependencies of $bin" >&2
     exit 1
   fi
-  if printf '%s\n' "$native_libraries" | grep -Eq 'Shared library: \[lib(raw|lcms2|jpeg|mozjpeg|z\.|stdc\+\+|c\+\+)'; then
-    echo "refusing to ship $triple: RAW support has an external library dependency" >&2
+  if printf '%s\n' "$native_libraries" | grep -Eq '\((RPATH|RUNPATH)\)'; then
+    echo "refusing to ship $triple: binary contains unexpected RPATH/RUNPATH" >&2
     exit 1
   fi
-  glibc_versions="$(printf '%s\n' "$versions" | sed -n 's/.*Name: \(GLIBC_[^ ]*\).*/\1/p')"
-  if [ -z "$glibc_versions" ]; then
-    echo "refusing to ship $triple: no required glibc versions found" >&2
+  needed_libraries="$(printf '%s\n' "$native_libraries" | sed -n 's/.*(NEEDED)[[:space:]]*Shared library: \[\([^]]*\)\].*/\1/p')"
+  if [ -z "$needed_libraries" ]; then
+    echo "refusing to ship $triple: no DT_NEEDED entries found" >&2
     exit 1
   fi
-  if ! printf '%s\n' "$glibc_versions" | awk -F '[_.]' '
-    NF < 3 || $1 != "GLIBC" { exit 1 }
-    { for (i = 2; i <= NF; i++) if ($i !~ /^[0-9]+$/) exit 1 }
-    $2 > 2 || ($2 == 2 && $3 > 35) { exit 1 }
-    $2 == 2 && $3 == 35 { for (i = 4; i <= NF; i++) if ($i > 0) exit 1 }
-  '; then
-    echo "refusing to ship $triple: requires glibc newer than 2.35 or an unsupported ABI" >&2
-    printf '%s\n' "$glibc_versions" >&2
+  case "$triple" in
+    aarch64-*) loader_regex='ld-linux-aarch64\.so\.1' ;;
+    *) loader_regex='ld-linux-x86-64\.so\.2' ;;
+  esac
+  unexpected_libraries="$(printf '%s\n' "$needed_libraries" | grep -Ev "^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|${loader_regex})$" || true)"
+  if [ -n "$unexpected_libraries" ]; then
+    echo "refusing to ship $triple: unexpected external shared library dependency:" >&2
+    printf '%s\n' "$unexpected_libraries" >&2
     exit 1
   fi
+  if printf '%s\n' "$versions" | grep -Eq 'Name: (GLIBCXX|CXXABI|GCC)_'; then
+    echo "refusing to ship $triple: unexpected C++/GCC runtime symbol version requirement" >&2
+    exit 1
+  fi
+  check_glibc_versions "$triple" "$versions"
   max_glibc="$(printf '%s\n' "$glibc_versions" | sort -V | tail -1)"
   echo "$triple glibc ceiling: $max_glibc"
   name="omadesign-${VERSION}-${triple}"
@@ -145,10 +170,43 @@ package() {
   cp vendor/ml-notices/* "$stage/licenses/ml/"
   cp vendor/rust-notices/* "$stage/licenses/rust/"
   # Inspect every shared object, not just the Rust executable.
+  if [ ! -f "$stage/lib/libonnxruntime.so.1" ]; then
+    echo "refusing to ship $triple: missing bundled lib/libonnxruntime.so.1" >&2
+    exit 1
+  fi
   for library in "$stage/lib/"*.so*; do
-    required="$(readelf --version-info "$library" | sed -n 's/.*Name: \(GLIBC_[0-9.]*\).*/\1/p')"
-    if [ -z "$required" ] || ! printf '%s\n' "$required" | awk -F '[_.]' '$2 > 2 || ($2 == 2 && $3 > 35) { exit 1 }'; then
-      echo "refusing to ship $library: unsupported glibc requirements" >&2
+    if [ -L "$library" ]; then
+      if [ ! -f "$library" ]; then
+        echo "refusing to ship $library: broken shared library symlink" >&2
+        exit 1
+      fi
+      continue
+    fi
+    if ! lib_versions="$(readelf --version-info "$library")"; then
+      echo "could not inspect $library" >&2
+      exit 1
+    fi
+    check_glibc_versions "$library" "$lib_versions"
+    glibcxx_versions="$(printf '%s\n' "$lib_versions" | sed -n 's/.*Name: \(GLIBCXX_[^ ]*\).*/\1/p')"
+    if [ -n "$glibcxx_versions" ] && ! printf '%s\n' "$glibcxx_versions" | awk -F '[_.]' '
+      NF < 3 || $1 != "GLIBCXX" { exit 1 }
+      { for (i = 2; i <= NF; i++) if ($i !~ /^[0-9]+$/) exit 1 }
+      $2 > 3 || ($2 == 3 && $3 > 4) || ($2 == 3 && $3 == 4 && ($4 + 0) > 30) { exit 1 }
+      $2 == 3 && $3 == 4 && ($4 + 0) == 30 { for (i = 5; i <= NF; i++) if ($i > 0) exit 1 }
+    '; then
+      echo "refusing to ship $library: requires GLIBCXX newer than Ubuntu 22.04 (3.4.30)" >&2
+      printf '%s\n' "$glibcxx_versions" >&2
+      exit 1
+    fi
+    cxxabi_versions="$(printf '%s\n' "$lib_versions" | sed -n 's/.*Name: \(CXXABI_[^ ]*\).*/\1/p')"
+    if [ -n "$cxxabi_versions" ] && ! printf '%s\n' "$cxxabi_versions" | awk -F '[_.]' '
+      NF < 3 || $1 != "CXXABI" { exit 1 }
+      { for (i = 2; i <= NF; i++) if ($i !~ /^[0-9]+$/) exit 1 }
+      $2 > 1 || ($2 == 1 && $3 > 3) || ($2 == 1 && $3 == 3 && ($4 + 0) > 13) { exit 1 }
+      $2 == 1 && $3 == 3 && ($4 + 0) == 13 { for (i = 5; i <= NF; i++) if ($i > 0) exit 1 }
+    '; then
+      echo "refusing to ship $library: requires CXXABI newer than Ubuntu 22.04 (1.3.13)" >&2
+      printf '%s\n' "$cxxabi_versions" >&2
       exit 1
     fi
   done
