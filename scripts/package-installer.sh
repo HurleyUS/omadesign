@@ -33,6 +33,6 @@ SH
   install -Dm644 assets/omadesign.svg "$STAGE/omadesign.svg"
   install -Dm644 LICENSE "$STAGE/LICENSE"
   tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
-  (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+  (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && sha256sum -c "$NAME.tar.gz.sha256")
   echo "wrote dist/$NAME.tar.gz"
 done

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
-export ZIG_GLIBC_TARGET="${ZIG_GLIBC_TARGET:-aarch64-linux-gnu.2.35}"
+set -euo pipefail
+export ZIG_GLIBC_TARGET="aarch64-linux-gnu.2.35"
 export ZIG_DRIVER=c++
 exec "$(dirname "$0")/zig-cc" "$@"

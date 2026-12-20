@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Hermetic archive tool via Zig's bundled LLVM ar so cross-builds never rely on
+# host binutils.
+set -euo pipefail
+zig="${ZIG:-}"
+if [[ -z "$zig" ]]; then
+  for c in \
+    "$HOME/.local/opt/zig-0.16.0/zig" \
+    "$HOME/.local/opt/zig-x86_64-linux-0.16.0/zig"
+  do
+    if [[ -x "$c" ]]; then zig="$c"; break; fi
+  done
+fi
+if [[ -z "$zig" || ! -x "$zig" ]]; then
+  echo "zig not found; expected ~/.local/opt/zig-0.16.0/zig" >&2
+  exit 1
+fi
+exec "$zig" ar "$@"
