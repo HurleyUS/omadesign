@@ -68,20 +68,22 @@ test('camera packets require every pinned comparison/tool and actual sixteen-bit
 test('owner proofs reject altered artifacts, old source and absent acceptance checks',()=>{
   const checkout=path.join(scratch,'source');
   fs.mkdirSync(checkout);
-  const git=(...args)=>execFileSync('git',['-C',checkout,...args],{stdio:'pipe'});
+  const git=(...args)=>execFileSync('git',['-C',checkout,'-c','core.fsync=none',...args],{stdio:'pipe'});
   git('init','--quiet');
   fs.writeFileSync(path.join(checkout,'source.txt'),'synthetic owner source');
   git('add','source.txt');
   git('-c','user.name=Suite Test','-c','user.email=suite-test@invalid','-c','core.hooksPath=/dev/null','commit','--quiet','-m','Synthetic owner source');
   const current=source(checkout);
-  const binary=fingerprint(process.execPath);
+  const binaryFile=path.join(scratch,'synthetic-binary');
+  fs.writeFileSync(binaryFile,'synthetic-owner-binary');
+  const binary=fingerprint(binaryFile);
   const artifact=path.join(scratch,'proof.txt');
   fs.writeFileSync(artifact,'explicit synthetic validator proof, not a product receipt');
   const packet={version:1,id:'UI-03',product:'omadesign',...current,binary_sha256:binary.sha256,host_sha256:'5'.repeat(64),status:'passed',checks:[{id:'UI-03',status:'passed',artifact:{path:artifact,...fingerprint(artifact)}}]};
   const file=path.join(scratch,'UI-03.omadesign.json');
   const requirements=[{id:'UI-03',product:'omadesign',checks:['UI-03']}];
-  const local={directory:scratch,roots:{omadesign:checkout},builds:{omadesign:{...current,binary:process.execPath,...binary}}};
-  const compile={...compilerTools,schema:1,repository:'omadesign',revision:current.revision,source_tree:current.tree,dirty_before:false,dirty_after:false,exit_code:0,signal:null,receipt_errors:[],executables:[{path:process.execPath,sha256:binary.sha256,size:binary.bytes}]};
+  const local={directory:scratch,roots:{omadesign:checkout},builds:{omadesign:{...current,binary:binaryFile,...binary}}};
+  const compile={...compilerTools,schema:1,repository:'omadesign',revision:current.revision,source_tree:current.tree,dirty_before:false,dirty_after:false,exit_code:0,signal:null,receipt_errors:[],executables:[{path:binaryFile,sha256:binary.sha256,size:binary.bytes}]};
   const compileBytes=JSON.stringify(compile)+'\n';
   const compileFile=path.join(scratch,`${hash(compileBytes)}.json`);
   fs.writeFileSync(compileFile,compileBytes);

@@ -8,6 +8,13 @@ const sha = /^[a-f0-9]{64}$/;
 const commit = /^[a-f0-9]{40}$/;
 const requireThat = (condition, reason) => { if (!condition) throw Error(reason); };
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {maxBuffer:8388608, timeout:10000, stdio:['ignore','pipe','pipe']});
+let cachedNodeFingerprint = null;
+const nodeSha256 = () => {
+  const st = fs.statSync(process.execPath, {bigint: true});
+  const key = `${process.execPath}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  if (cachedNodeFingerprint?.key !== key) cachedNodeFingerprint = {key, sha256: fingerprint(process.execPath).sha256};
+  return cachedNodeFingerprint.sha256;
+};
 
 /** Read reviewed owner records without executing producers or opening shared product binaries.
  * Args: tracked owner pins and private roots. Returns source-bound observations and unavailable gates.
@@ -15,6 +22,67 @@ const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {maxBu
 export function producerEvidence(index, roots = {}, {videoOnly = false} = {}) {
   const errors = [], runs = {}, cases = [], routes = [];
   const cache = new Map();
+  const gitImmutableCache = new Map();
+  const gitImmutable = (root, ...args) => {
+    const key = `${root}\0${args.join('\0')}`;
+    if (!gitImmutableCache.has(key)) gitImmutableCache.set(key, git(root, ...args));
+    return gitImmutableCache.get(key);
+  };
+  const prewarmGit = () => {
+    const treeSpecsByRoot = new Map();
+    const blobSpecsByRoot = new Map();
+    const addSpec = (map, root, spec) => {
+      if (!root || typeof spec !== 'string' || /[\r\n]/.test(spec)) return;
+      if (!map.has(root)) map.set(root, new Set());
+      map.get(root).add(spec);
+    };
+    for (const [id, pin] of Object.entries(index.runs ?? {})) {
+      if (videoOnly && !index.video_followon?.runs?.includes(id)) continue;
+      const r = roots[pin.product];
+      if (commit.test(pin.revision ?? '')) {
+        addSpec(treeSpecsByRoot, r, `${pin.revision}^{tree}`);
+        for (const file of Object.keys(pin.sources ?? {})) addSpec(blobSpecsByRoot, r, `${pin.revision}:${file}`);
+        if (id === 'delivery') addSpec(blobSpecsByRoot, r, `${pin.revision}:tests/fixtures/audio-delivery/matrix.json`);
+      }
+    }
+    for (const pin of Object.values(index.video_followon?.support ?? {})) {
+      if (commit.test(pin.revision ?? '')) addSpec(treeSpecsByRoot, roots.editbay, `${pin.revision}^{tree}`);
+    }
+    for (const [root, specs] of treeSpecsByRoot) {
+      try {
+        const list = [...specs];
+        const out = execFileSync('git', ['-C', root, 'cat-file', '--batch-check'], {
+          input: list.map(s => `${s}\n`).join(''), maxBuffer: 4 * 1024 * 1024, timeout: 10000, stdio: ['pipe', 'pipe', 'pipe'],
+        }).toString('utf8').split('\n');
+        for (let i = 0; i < list.length && i < out.length; i++) {
+          const m = /^([a-f0-9]{40}) tree \d+$/.exec(out[i]);
+          if (m) gitImmutableCache.set(`${root}\0rev-parse\0${list[i]}`, Buffer.from(`${m[1]}\n`));
+        }
+      } catch {}
+    }
+    for (const [root, specs] of blobSpecsByRoot) {
+      try {
+        const list = [...specs];
+        const out = execFileSync('git', ['-C', root, 'cat-file', '--batch'], {
+          input: list.map(s => `${s}\n`).join(''), maxBuffer: 16 * 1024 * 1024, timeout: 10000, stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let pos = 0;
+        for (const spec of list) {
+          const nl = out.indexOf(0x0a, pos);
+          if (nl < 0) break;
+          const header = out.subarray(pos, nl).toString('utf8');
+          const m = /^[a-f0-9]{40} blob (\d+)$/.exec(header);
+          if (!m) { pos = nl + 1; continue; }
+          const size = Number(m[1]);
+          const start = nl + 1, end = start + size;
+          if (end >= out.length || out[end] !== 0x0a) break;
+          gitImmutableCache.set(`${root}\0show\0${spec}`, out.subarray(start, end));
+          pos = end + 1;
+        }
+      } catch {}
+    }
+  };
+  prewarmGit();
   let retainedBytes = 0;
   const read = (id, json = true) => {
     const pin = index.assets?.[id];
@@ -62,7 +130,7 @@ export function producerEvidence(index, roots = {}, {videoOnly = false} = {}) {
     requireThat(Array.isArray(args) && args.every(a => typeof a === 'string') && ['test','clippy','build'].includes(args[0]) && args.slice(0,args.indexOf('--') < 0 ? undefined : args.indexOf('--')).includes('--locked') && !args.includes('--no-run'), `${id}: execution arguments unavailable`);
     const executed = args[0] === 'clippy' ? args : [args[0],'--message-format=json-render-diagnostics',...args.slice(1)];
     requireThat(canonical(r.executed_cargo_args) === canonical(executed), `${id}: executed arguments changed`);
-    requireThat(git(roots[product], 'rev-parse', `${revision}^{tree}`).toString().trim() === tree, `${id}: committed Git tree unavailable/changed`);
+    requireThat(gitImmutable(roots[product], 'rev-parse', `${revision}^{tree}`).toString().trim() === tree, `${id}: committed Git tree unavailable/changed`);
     return r;
   };
   requireThat(index.version === 1 && Object.keys(index.runs ?? {}).length > 0, 'invalid owner evidence index');
@@ -71,7 +139,8 @@ export function producerEvidence(index, roots = {}, {videoOnly = false} = {}) {
   requireThat(!videoOnly || (index.video_followon?.version === 1 && index.video_followon.runs.length === 5 && new Set(index.video_followon.runs).size === 5 && index.routes.filter(r=>r.family==='video.followon').length === 5), 'video follow-on contract unavailable');
   const current_sources = {};
   for (const product of videoOnly ? ['editbay'] : ['omatainer','editbay']) attempt(`checkout.${product}`, () => {
-    current_sources[product] = {revision:git(roots[product],'rev-parse','HEAD').toString().trim(),tree:git(roots[product],'rev-parse','HEAD^{tree}').toString().trim(),dirty:git(roots[product],'status','--porcelain=v1','--untracked-files=normal').length > 0};
+    const [revision, tree] = git(roots[product],'rev-parse','HEAD','HEAD^{tree}').toString().trim().split('\n');
+    current_sources[product] = {revision,tree,dirty:git(roots[product],'status','--porcelain=v1','--untracked-files=normal').length > 0};
   });
   for (const [id, pin] of Object.entries(index.runs)) {
     if (videoOnly && !index.video_followon.runs.includes(id)) continue;
@@ -91,7 +160,7 @@ export function producerEvidence(index, roots = {}, {videoOnly = false} = {}) {
       const counts = selected.reduce((a,m) => ({passed:a.passed+Number(m[2]),failed:a.failed+Number(m[3]),ignored:a.ignored+Number(m[4])}), {passed:0,failed:0,ignored:0});
       requireThat(counts.passed + counts.failed > 0 && canonical(counts) === canonical(pin.counts) && (counts.failed > 0) === (r.exit_code !== 0), `${id}: zero, failed or changed test counts`);
       for (const [file,digest] of Object.entries(pin.sources)) {
-        requireThat(sha.test(digest) && hash(git(roots[pin.product], 'show', `${pin.revision}:${file}`)) === digest, `${id}: committed generator/input changed`);
+        requireThat(sha.test(digest) && hash(gitImmutable(roots[pin.product], 'show', `${pin.revision}:${file}`)) === digest, `${id}: committed generator/input changed`);
       }
       return {id, product:pin.product, revision:r.revision, tree:r.source_tree, status:counts.failed ? 'failed' : 'passed_at_source', counts, execution_key:hash(canonical({revision:r.revision,args:r.cargo_args})), compiler_sha256:index.assets[pin.compiler].sha256, log_sha256:index.assets[pin.log].sha256, executables, tools:{helper_sha256:r.helper_sha256,receipt_helper_sha256:r.receipt_helper_sha256,queue_helper_sha256:r.queue_helper_sha256 ?? null,config_sha256:r.config_sha256}, source_files:pin.sources, current_candidate_status:'unavailable', reason:'Original exact-source test execution; no current executable replay or complete owner acceptance', tier:'headless', host_binding:'not recorded by compiler receipt'};
     });
@@ -118,10 +187,10 @@ export function producerEvidence(index, roots = {}, {videoOnly = false} = {}) {
     joined('delivery.compiler',packet.helper_receipt); joined('delivery.log',packet.raw);
     requireThat(canonical(packet.binary.map(e => e.sha256)) === canonical(run.executables.map(e => e.sha256)), 'delivery: binary/compiler mismatch');
     requireThat(packet.required_cases.length === 16 && packet.optional_cases.length === 1 && packet.per_case_receipts.length === 8, 'delivery: required/optional cohort changed');
-    requireThat(hash(git(roots.omatainer,'show',`${run.revision}:tests/fixtures/audio-delivery/matrix.json`)) === packet.matrix_at_qualified_revision, 'delivery: committed required case matrix changed');
+    requireThat(hash(gitImmutable(roots.omatainer,'show',`${run.revision}:tests/fixtures/audio-delivery/matrix.json`)) === packet.matrix_at_qualified_revision, 'delivery: committed required case matrix changed');
     for (const c of [...packet.required_cases,...packet.optional_cases]) {
       passedTest('delivery', c.test);
-      if (c.source) requireThat(hash(git(roots.omatainer,'show',`${run.revision}:${c.source}`)) === c.source_sha256, 'delivery: required generator source mismatch');
+      if (c.source) requireThat(hash(gitImmutable(roots.omatainer,'show',`${run.revision}:${c.source}`)) === c.source_sha256, 'delivery: required generator source mismatch');
       routes.push({id:c.id,generator_id:'delivery',required:packet.required_cases.includes(c),revision:run.revision,status:'passed_at_source',current_candidate_status:'unavailable'});
     }
     const files = caseFiles(index.groups.delivery_cases,'delivery');
@@ -318,5 +387,5 @@ export function producerEvidence(index, roots = {}, {videoOnly = false} = {}) {
   }
   const generators = [...new Set(routes.map(r=>r.generator_id))].map(id=>({id,routes:routes.filter(r=>r.generator_id===id).map(r=>r.id),execution_runs:index.video_followon?.generators[id] ?? (id === 'editbay.editorial.group.v1' ? ['editorial'] : id === 'editbay.captions.group.v1' ? ['captions.ui','captions.formats'] : index.runs[id] ? [id] : [])}));
   const verified_artifacts = [...cache.keys()].map(id=>({id,sha256:index.assets[id].sha256,bytes:index.assets[id].bytes}));
-  return {version:1,tier:'node-only evidence inspection; no product executable launched',host_sha256:hash(os.hostname().trim()),node_version:process.version,node_sha256:videoOnly ? null : fingerprint(process.execPath).sha256,index_sha256:hash(canonical(index)),current_sources,integrity_passed:errors.length === 0,public_candidate:false,certified_true_peak_ceiling:false,runs:Object.values(runs),cases,routes,generators,video_observations,verified_artifacts,errors,unavailable:videoOnly ? index.video_followon.unavailable : ['Complete current owner acceptance and stricter product gates','RAW: separate pinned M50 inspection required; 79 cameras unavailable','Common UI fixture/font/theme/appearance references','Current stereo full cohort and surround','Original execution host binding where absent; no native-window/device/physical/human proof','Shared FFmpeg metadata inspection is not independent codec conformance'],policy:'Pinned old passes and failures remain at their source. Missing inputs/references and characterization cannot pass candidate gates. Future execution must verify actual binary SHA before launch under the global lock.'};
+  return {version:1,tier:'node-only evidence inspection; no product executable launched',host_sha256:hash(os.hostname().trim()),node_version:process.version,node_sha256:videoOnly ? null : nodeSha256(),index_sha256:hash(canonical(index)),current_sources,integrity_passed:errors.length === 0,public_candidate:false,certified_true_peak_ceiling:false,runs:Object.values(runs),cases,routes,generators,video_observations,verified_artifacts,errors,unavailable:videoOnly ? index.video_followon.unavailable : ['Complete current owner acceptance and stricter product gates','RAW: separate pinned M50 inspection required; 79 cameras unavailable','Common UI fixture/font/theme/appearance references','Current stereo full cohort and surround','Original execution host binding where absent; no native-window/device/physical/human proof','Shared FFmpeg metadata inspection is not independent codec conformance'],policy:'Pinned old passes and failures remain at their source. Missing inputs/references and characterization cannot pass candidate gates. Future execution must verify actual binary SHA before launch under the global lock.'};
 }

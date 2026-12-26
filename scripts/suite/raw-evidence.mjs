@@ -134,12 +134,29 @@ export async function frozenCameraEvidence(cohort,{roots,bindings = {},producerB
     requireCamera(git('rev-parse',`${cohort.source_revision}^{tree}`).toString().trim() === cohort.source_tree, 'camera producer Git tree changed/unavailable');
     const sources = new Map();
     for (const pin of cohort.source_pins) {
-      requireCamera(!path.isAbsolute(pin.path) && !pin.path.split('/').includes('..') && /^[a-f0-9]{40}$/.test(pin.blob), 'camera source pin invalid');
-      requireCamera(git('rev-parse',`${cohort.source_revision}:${pin.path}`).toString().trim() === pin.blob, 'camera producer blob changed');
-      const bytes = git('cat-file','blob',pin.blob);
-      requireCamera(bytes.length === pin.bytes && hash(bytes) === pin.sha256, 'camera producer source hash/size changed');
-      sources.set(pin.path,bytes);
+      requireCamera(!path.isAbsolute(pin.path) && !pin.path.split('/').includes('..') && !/[\r\n]/.test(pin.path) && /^[a-f0-9]{40}$/.test(pin.blob), 'camera source pin invalid');
     }
+    const batchInput = cohort.source_pins.map(pin => `${cohort.source_revision}:${pin.path}\n`).join('');
+    const batchOut = execFileSync('git', ['-C', roots['raw-camera'], 'cat-file', '--batch'], {
+      input: batchInput, maxBuffer: 16 * 1024 * 1024, timeout: 10000, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let pos = 0;
+    for (const pin of cohort.source_pins) {
+      const nl = batchOut.indexOf(0x0a, pos);
+      requireCamera(nl > pos, 'camera producer blob changed');
+      const header = batchOut.subarray(pos, nl).toString('utf8');
+      const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(header);
+      requireCamera(match && match[1] === pin.blob, 'camera producer blob changed');
+      const size = Number(match[2]);
+      const start = nl + 1;
+      const end = start + size;
+      requireCamera(end < batchOut.length && batchOut[end] === 0x0a, 'camera producer source hash/size changed');
+      const bytes = batchOut.subarray(start, end);
+      requireCamera(bytes.length === pin.bytes && hash(bytes) === pin.sha256, 'camera producer source hash/size changed');
+      sources.set(pin.path, bytes);
+      pos = end + 1;
+    }
+    requireCamera(pos === batchOut.length, 'camera producer source hash/size changed');
     for (const pin of [cohort.manifest,cohort.inspector,cohort.advertised]) requireCamera(hash(sources.get(pin.path)) === pin.sha256 && sources.get(pin.path).length === pin.bytes, 'camera producer manifest/inspector pin mismatch');
     const manifest = JSON.parse(sources.get(cohort.manifest.path));
     const required = manifest.cases.filter(c=>c.required);

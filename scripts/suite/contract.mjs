@@ -98,7 +98,8 @@ export function select(index, lane, changed = [], product) {
 /** Read source identity without trusting an adapter. Args: Git checkout. Returns commit, tree and every dirty path, including untracked files. */
 export function source(root) {
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trim();
-  return { revision: git('rev-parse','HEAD'), tree: git('rev-parse','HEAD^{tree}'), dirty: Boolean(git('status','--porcelain=v1','--untracked-files=all')) };
+  const [revision, tree] = git('rev-parse','HEAD','HEAD^{tree}').split('\n');
+  return { revision, tree, dirty: Boolean(git('status','--porcelain=v1','--untracked-files=all')) };
 }
 
 /** Inspect linked native tools without launching the application.

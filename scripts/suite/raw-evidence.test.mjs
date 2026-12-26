@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -8,16 +9,14 @@ import { hash, fingerprint, validate } from './contract.mjs';
 import { cameraData, frozenCameraEvidence } from './raw-evidence.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
-fs.mkdirSync(path.join(root,'.artifacts'),{recursive:true});
-const scratch=fs.mkdtempSync(path.join(root,'.artifacts/raw-reader-'));
+const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'omadesign-raw-reader-'));
 test.after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
 
-/** Author synthetic camera records and tiny pixel data; no decoder or product binary exists.
- * Args: unique fixture name. Returns pinned metadata, private bindings and record editing helpers.
- */
-function fixture(name) {
-  const dir=path.join(scratch,name);fs.mkdirSync(dir);
-  const git=(...args)=>execFileSync('git',['-C',dir,...args],{stdio:'pipe'}).toString().trim();
+let rawBaseTemplate = null;
+function getRawBaseTemplate() {
+  if (rawBaseTemplate) return rawBaseTemplate;
+  const dir=path.join(scratch,'_base-raw-template');fs.mkdirSync(dir);
+  const git=(...args)=>execFileSync('git',['-C',dir,'-c','core.fsync=none',...args],{stdio:'pipe'}).toString().trim();
   git('init','--quiet');
   const write=(name,bytes)=>{const file=path.join(dir,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,bytes);return file};
   const sourceFile=write('input.cr3','authored synthetic input');
@@ -35,7 +34,26 @@ function fixture(name) {
   for(const [file,bytes] of Object.entries(sources))write(file,bytes);
   git('add','.');git('-c','user.name=Suite Reader','-c','user.email=reader@invalid','-c','core.hooksPath=/dev/null','commit','--quiet','-m','Synthetic camera reader data');
   const revision=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}');
-  const sourcePins=Object.entries(sources).map(([file,bytes])=>({path:file,sha256:hash(bytes),bytes:Buffer.byteLength(bytes),blob:git('rev-parse',`${revision}:${file}`)}));
+  const specs = Object.keys(sources).map(file=>`${revision}:${file}`);
+  const blobs = git('rev-parse',...specs).split('\n');
+  const sourcePins=Object.entries(sources).map(([file,bytes],i)=>({path:file,sha256:hash(bytes),bytes:Buffer.byteLength(bytes),blob:blobs[i]}));
+  rawBaseTemplate = {dir,id,host,tools,references,entry,hostFunction,sources,revision,tree,sourcePins};
+  return rawBaseTemplate;
+}
+
+/** Author synthetic camera records and tiny pixel data; no decoder or product binary exists.
+ * Args: unique fixture name. Returns pinned metadata, private bindings and record editing helpers.
+ */
+function fixture(name) {
+  const base = getRawBaseTemplate();
+  const dir=path.join(scratch,name);
+  fs.cpSync(base.dir, dir, {recursive:true});
+  const write=(name,bytes)=>{const file=path.join(dir,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,bytes);return file};
+  const sourceFile=path.join(dir,'input.cr3');
+  const sensor=path.join(dir,'sensor.u16le');
+  const rgb=path.join(dir,'rgb.rgb16le');
+  const {id,host,tools,references,entry,hostFunction,sources,revision,tree} = base;
+  const sourcePins = structuredClone(base.sourcePins);
   const pinSource=file=>({root:'raw-camera',...sourcePins.find(p=>p.path===file)});
   const record=(id,value,immutable=false)=>{const bytes=typeof value==='string'?value:JSON.stringify(value);const file=write(immutable?`${hash(bytes)}.json`:`${id}.json`,bytes);return {root:'records',path:path.basename(file),...fingerprint(file)}};
   const binary={sha256:hash('synthetic recorded binary'),bytes:42,live_observation:{sha256:hash('synthetic recorded binary'),bytes:42,matches_producer:true}};

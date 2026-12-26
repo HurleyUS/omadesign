@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -8,25 +9,41 @@ import { hash, fingerprint } from './contract.mjs';
 import { producerEvidence } from './producer-evidence.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
-fs.mkdirSync(path.join(root,'.artifacts'),{recursive:true});
-const scratch = fs.mkdtempSync(path.join(root,'.artifacts/producer-reader-'));
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(),'omadesign-producer-reader-'));
 test.after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
 
-/** Author tiny synthetic records for the reader; these do not represent product execution.
- * Args: unique name. Returns private roots, reviewed pins and a record editor.
- */
-function fixture(name) {
-  const dir = path.join(scratch,name);
-  fs.mkdirSync(dir,{recursive:true});
-  const git = (...args)=>execFileSync('git',['-C',dir,...args],{stdio:'pipe'}).toString().trim();
+const COUNTS = {'delivery':[44,0,1],'routing.failed7cf':[81,7,0],'routing.failedd72':[46,1,0],'routing.ui':[4,0,0],editorial:[6,0,0],'captions.ui':[15,0,0],'captions.formats':[19,0,0]};
+let baseTemplate = null;
+function getBaseTemplate() {
+  if (baseTemplate) return baseTemplate;
+  const dir = path.join(scratch, '_base-git-template');
+  fs.mkdirSync(dir, {recursive: true});
+  const git = (...args)=>execFileSync('git',['-C',dir,'-c','core.fsync=none',...args],{stdio:'pipe'}).toString().trim();
   git('init','--quiet');
   fs.writeFileSync(path.join(dir,'source.txt'),'Original synthetic reader source, no product proof.');
   fs.mkdirSync(path.join(dir,'tests/fixtures/audio-delivery'),{recursive:true});
   fs.writeFileSync(path.join(dir,'tests/fixtures/audio-delivery/matrix.json'),'{}');
   git('add','.');
   git('-c','user.name=Suite Reader','-c','user.email=reader@invalid','-c','core.hooksPath=/dev/null','commit','--quiet','-m','Synthetic reader data');
-  let revision = git('rev-parse','HEAD');
   const tree = git('rev-parse','HEAD^{tree}');
+  const revisions = {};
+  for (const id of Object.keys(COUNTS)) {
+    if (id !== 'captions.formats') git('-c','user.name=Suite Reader','-c','user.email=reader@invalid','-c','core.hooksPath=/dev/null','commit','--quiet','--allow-empty','-m',id);
+    revisions[id] = git('rev-parse','HEAD');
+  }
+  baseTemplate = {dir, tree, revisions};
+  return baseTemplate;
+}
+
+/** Author tiny synthetic records for the reader; these do not represent product execution.
+ * Args: unique name. Returns private roots, reviewed pins and a record editor.
+ */
+function fixture(name) {
+  const base = getBaseTemplate();
+  const dir = path.join(scratch,name);
+  fs.cpSync(base.dir, dir, {recursive:true});
+  const git = (...args)=>execFileSync('git',['-C',dir,'-c','core.fsync=none',...args],{stdio:'pipe'}).toString().trim();
+  const tree = base.tree;
   const index = {version:1,assets:{},runs:{},groups:{delivery_cases:[],routing_cases:[],editorial_artifacts:[],caption_artifacts:[]},routes:[]};
   const put = (id,value,immutable=false) => {
     const bytes = typeof value === 'string' ? value : JSON.stringify(value);
@@ -42,11 +59,9 @@ function fixture(name) {
   const required = Array.from({length:16},(_,i)=>({id:`required-${i}`,test:`synthetic::required_${i}`,source:'source.txt',source_sha256:hash(fs.readFileSync(path.join(dir,'source.txt')))}));
   const optional = [{id:'optional-sparse',test:'synthetic::optional'}];
   const routingTests = Array.from({length:3},(_,i)=>({id:`routing-${i}`,test:`synthetic::routing_${i}`,required:true}));
-  const counts = {'delivery':[44,0,1],'routing.failed7cf':[81,7,0],'routing.failedd72':[46,1,0],'routing.ui':[4,0,0],editorial:[6,0,0],'captions.ui':[15,0,0],'captions.formats':[19,0,0]};
   const compilers = {};
-  for (const [id,[passed,failed,ignored]] of Object.entries(counts)) {
-    if (id !== 'captions.formats') git('-c','user.name=Suite Reader','-c','user.email=reader@invalid','-c','core.hooksPath=/dev/null','commit','--quiet','--allow-empty','-m',id);
-    const runRevision = git('rev-parse','HEAD');
+  for (const [id,[passed,failed,ignored]] of Object.entries(COUNTS)) {
+    const runRevision = base.revisions[id];
     const product = id.startsWith('routing') || id==='delivery' ? 'omatainer' : 'editbay';
     const executable = {path:path.join(dir,'target','must-never-be-opened'),sha256:hash(`not a real binary: ${id}`),size:1,target:'synthetic-test'};
     const cargo_args = ['test','--locked','--','--test-threads=1'];
@@ -58,7 +73,7 @@ function fixture(name) {
     put(id+'.log',log);
     index.runs[id] = {product,revision:runRevision,tree,compiler:id+'.compiler',log:id+'.log',exit_code:r.exit_code,summary:product==='omatainer'?'last':'all',counts:{passed,failed,ignored},executables:[{sha256:executable.sha256,bytes:1,target:executable.target}],sources:{'source.txt':required[0].source_sha256}};
   }
-  revision = index.runs.delivery.revision;
+  const revision = index.runs.delivery.revision;
   for (const [id,run] of [['editorial.clippy','editorial'],['captions.clippy','captions.ui']]) put(id,{...compilers[run],cargo_args:['clippy','--locked'],executed_cargo_args:['clippy','--locked'],executables:[]},true);
   const delivery = {qualified_revision:revision,helper_receipt:file('delivery.compiler'),raw:file('delivery.log'),binary:[{sha256:compilers.delivery.executables[0].sha256}],matrix_at_qualified_revision:hash('{}'),required_cases:required,optional_cases:optional,per_case_receipts:[]};
   for(let i=0;i<8;i++) {
