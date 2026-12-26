@@ -28,6 +28,8 @@ const MAX_ENTRY_BYTES: usize = 3 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 1024 * 1024 * 1024;
 const CHECKPOINT_BYTES: u64 = 512 * 1024 * 1024;
+const IMPORT_BATCH_ENTRIES: usize = 256;
+const IMPORT_BATCH_BYTES: usize = 512 * 1024;
 const MAX_DEPTH: usize = 128;
 const MAX_ERRORS: usize = 256;
 
@@ -218,6 +220,10 @@ impl Catalog {
             .values()
             .map(|entry| entry.path.clone())
             .collect();
+        let mut pending: Vec<(CatalogEntry, PathBuf, usize, Vec<u8>)> = Vec::new();
+        let mut pending_meta_bytes: usize = 0;
+        let mut pending_record_bytes: usize = 0;
+        let mut pending_ids: BTreeSet<String> = BTreeSet::new();
         while let Some(folder) = folders.last_mut() {
             let entry = match folder.next() {
                 Some(Ok(entry)) => entry,
@@ -264,21 +270,33 @@ impl Catalog {
                     report.skipped += 1;
                     continue;
                 }
-                if self.entries.len() >= MAX_ENTRIES {
+                if self.entries.len() + pending.len() >= MAX_ENTRIES {
+                    if let Err(error) = self.flush_import_batch(
+                        &mut pending,
+                        &mut pending_meta_bytes,
+                        &mut pending_record_bytes,
+                        &mut pending_ids,
+                        &mut report,
+                    ) {
+                        report.error(format!("{}: {error}", path.display()));
+                        report.stopped = true;
+                        break;
+                    }
                     report.error(format!(
                         "The photo catalog holds at most {MAX_ENTRIES} entries. Remaining files were not imported."
                     ));
                     report.stopped = true;
                     break;
                 }
-                let imported = (|| {
+                let prepared = (|| {
+                    self.ensure_writable()?;
                     let (path, identity, content_sha256) = fingerprint(&canonical)?;
                     let develop = edits::load(&path, &identity)?.unwrap_or_default();
                     let mut id = unique_name();
-                    while self.entries.contains_key(&id) {
+                    while self.entries.contains_key(&id) || pending_ids.contains(&id) {
                         id = unique_name();
                     }
-                    self.upsert(CatalogEntry {
+                    let entry = CatalogEntry {
                         id,
                         name: path
                             .file_name()
@@ -293,12 +311,52 @@ impl Catalog {
                         keywords: BTreeSet::new(),
                         stack: None,
                         develop,
-                    })
+                    };
+                    let encoded = encode_entry(&entry)?;
+                    let record = encode_record_from(&encoded)?;
+                    Ok::<_, String>((entry, encoded.len(), record))
                 })();
-                match imported {
-                    Ok(()) => {
-                        known_paths.insert(canonical);
-                        report.imported += 1;
+                match prepared {
+                    Ok((entry, encoded_len, record)) => {
+                        if self.metadata_bytes + pending_meta_bytes + encoded_len
+                            > MAX_METADATA_BYTES
+                        {
+                            let _ = self.flush_import_batch(
+                                &mut pending,
+                                &mut pending_meta_bytes,
+                                &mut pending_record_bytes,
+                                &mut pending_ids,
+                                &mut report,
+                            );
+                            report.error(format!(
+                                "{}: Photo catalog metadata exceeds 256 MiB. Remaining files were not imported.",
+                                path.display()
+                            ));
+                            report.stopped = true;
+                            break;
+                        }
+                        if !pending.is_empty()
+                            && (pending.len() >= IMPORT_BATCH_ENTRIES
+                                || pending_record_bytes + record.len() > IMPORT_BATCH_BYTES
+                                || self.journal_bytes + (pending_record_bytes + record.len()) as u64
+                                    > CHECKPOINT_BYTES)
+                            && let Err(error) = self.flush_import_batch(
+                                &mut pending,
+                                &mut pending_meta_bytes,
+                                &mut pending_record_bytes,
+                                &mut pending_ids,
+                                &mut report,
+                            )
+                        {
+                            report.error(format!("{}: {error}", path.display()));
+                            report.stopped = true;
+                            break;
+                        }
+                        known_paths.insert(canonical.clone());
+                        pending_ids.insert(entry.id.clone());
+                        pending_meta_bytes += encoded_len;
+                        pending_record_bytes += record.len();
+                        pending.push((entry, canonical, encoded_len, record));
                     }
                     Err(error) => {
                         report.error(format!("{}: {error}", path.display()));
@@ -309,6 +367,18 @@ impl Catalog {
                     }
                 }
             }
+        }
+        if !pending.is_empty()
+            && let Err(error) = self.flush_import_batch(
+                &mut pending,
+                &mut pending_meta_bytes,
+                &mut pending_record_bytes,
+                &mut pending_ids,
+                &mut report,
+            )
+        {
+            report.error(format!("{}: {error}", directory.display()));
+            report.stopped = true;
         }
         report
     }
@@ -444,14 +514,17 @@ impl Catalog {
             return Err(format!("The photo catalog exceeds {MAX_ENTRIES} entries."));
         }
         let mut metadata_bytes = 0usize;
+        let mut encoded_records = Vec::with_capacity(self.entries.len());
         for (id, entry) in &self.entries {
             if id != &entry.id {
                 return Err("A catalog entry does not match its ID.".into());
             }
-            metadata_bytes += encode_entry(entry)?.len();
+            let encoded = encode_entry(entry)?;
+            metadata_bytes += encoded.len();
             if metadata_bytes > MAX_METADATA_BYTES {
                 return Err("Photo catalog metadata exceeds 256 MiB.".into());
             }
+            encoded_records.push(encode_record_from(&encoded)?);
         }
         let temp = self
             .directory
@@ -471,9 +544,8 @@ impl Catalog {
             bytes.push(b'\n');
             writer.write_all(&bytes).map_err(storage_error)?;
             let mut written = bytes.len() as u64;
-            for entry in self.entries.values() {
-                let record = encode_record(entry)?;
-                writer.write_all(&record).map_err(storage_error)?;
+            for record in &encoded_records {
+                writer.write_all(record).map_err(storage_error)?;
                 written += record.len() as u64;
             }
             writer.flush().map_err(storage_error)?;
@@ -542,7 +614,7 @@ impl Catalog {
         if self.entries.get(&entry.id) == Some(&entry) {
             return Ok(());
         }
-        let record = encode_record(&entry)?;
+        let record = encode_record_from(&encoded)?;
         if self.journal_bytes + record.len() as u64 > CHECKPOINT_BYTES {
             self.checkpoint()?;
         }
@@ -569,6 +641,64 @@ impl Catalog {
         self.journal_bytes += record.len() as u64;
         self.metadata_bytes = metadata_bytes;
         self.entries.insert(entry.id.clone(), entry);
+        Ok(())
+    }
+
+    /// Persist a batch of newly imported entries with one journal append and sync.
+    fn flush_import_batch(
+        &mut self,
+        pending: &mut Vec<(CatalogEntry, PathBuf, usize, Vec<u8>)>,
+        pending_meta_bytes: &mut usize,
+        pending_record_bytes: &mut usize,
+        pending_ids: &mut BTreeSet<String>,
+        report: &mut ImportReport,
+    ) -> Result<(), String> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.ensure_writable()?;
+        let batch_record_bytes = *pending_record_bytes as u64;
+        let batch_meta_bytes = *pending_meta_bytes;
+        if self.journal_bytes + batch_record_bytes > CHECKPOINT_BYTES {
+            self.checkpoint()?;
+        }
+        let mut combined = Vec::with_capacity(*pending_record_bytes);
+        for (_, _, _, record) in pending.iter() {
+            combined.extend_from_slice(record);
+        }
+        let result = (|| {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(self.directory.join(JOURNAL_FILE))
+                .map_err(storage_error)?;
+            if file.metadata().map_err(storage_error)?.len() != self.journal_bytes {
+                return Err(
+                    "The photo catalog changed outside this writer. Reopen it before saving."
+                        .into(),
+                );
+            }
+            file.write_all(&combined).map_err(storage_error)?;
+            file.sync_data().map_err(storage_error)
+        })();
+        if let Err(error) = result {
+            self.needs_reopen = true;
+            pending.clear();
+            *pending_meta_bytes = 0;
+            *pending_record_bytes = 0;
+            pending_ids.clear();
+            return Err(format!(
+                "{error} Reopen the catalog to recover before saving again."
+            ));
+        }
+        self.journal_bytes += batch_record_bytes;
+        self.metadata_bytes += batch_meta_bytes;
+        for (entry, _, _, _) in pending.drain(..) {
+            self.entries.insert(entry.id.clone(), entry);
+            report.imported += 1;
+        }
+        *pending_meta_bytes = 0;
+        *pending_record_bytes = 0;
+        pending_ids.clear();
         Ok(())
     }
 
@@ -792,21 +922,25 @@ fn encode_entry(entry: &CatalogEntry) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Encode a replacement. `entry` supplies validated metadata; returns one
-/// newline-terminated versioned record with its canonical entry's SHA-256 hash.
-fn encode_record(entry: &CatalogEntry) -> Result<Vec<u8>, String> {
-    let encoded = encode_entry(entry)?;
-    let mut bytes = serde_json::to_vec(&Record {
-        version: FORMAT_VERSION,
-        sha256: digest(&encoded),
-        entry: entry.clone(),
-    })
-    .map_err(encoding_error)?;
-    bytes.push(b'\n');
+/// Encode a replacement from pre-validated canonical entry JSON bytes.
+fn encode_record_from(encoded: &[u8]) -> Result<Vec<u8>, String> {
+    let hash = digest(encoded);
+    let prefix = format!(r#"{{"version":{FORMAT_VERSION},"sha256":"{hash}","entry":"#);
+    let mut bytes = Vec::with_capacity(prefix.len() + encoded.len() + 2);
+    bytes.extend_from_slice(prefix.as_bytes());
+    bytes.extend_from_slice(encoded);
+    bytes.extend_from_slice(b"}\n");
     if bytes.len() > MAX_RECORD_BYTES {
         return Err("A photo catalog record exceeds 4 MiB.".into());
     }
     Ok(bytes)
+}
+
+/// Encode a replacement. `entry` supplies validated metadata; returns one
+/// newline-terminated versioned record with its canonical entry's SHA-256 hash.
+#[cfg_attr(not(test), allow(dead_code))]
+fn encode_record(entry: &CatalogEntry) -> Result<Vec<u8>, String> {
+    encode_record_from(&encode_entry(entry)?)
 }
 
 /// Hash an original without decoding. `path` supplies a regular file; returns its
