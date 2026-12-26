@@ -43,6 +43,18 @@ Run the suite across the workspace with `cargo test --workspace --lib`.
 | --- | --- | --- |
 | `--help` / `-h` exit without a window | `src/cli.rs`, `src/main.rs` | Installed `omadesign --help` with `WAYLAND_DISPLAY=wayland-1` stayed running until killed (timeout 3 s, rc 124). After this change it prints usage and exits 0 in about 10 ms, with or without a display. |
 
+## TOOL CALL WINS (2026-12-26)
+
+Audited 33,939 historical agent tool calls across 258 Omadesign T3 threads (186.71 hr total wait; 5.39 hr across 7,167 calls after the 2026-10-23 workspace split).
+
+| Change | Where | Effect |
+| --- | --- | --- |
+| Batch git reads (`cat-file --batch` / `--batch-check`), cache node binary SHA-256 by stat, reuse base synthetic git repos in `os.tmpdir()` with `core.fsync=none` | `scripts/suite/{producer-evidence,raw-evidence,contract}.mjs`, `scripts/suite/{producer-evidence,raw-evidence,evidence}.test.mjs` | All 4 suite test files (`node --test scripts/suite/*.test.mjs`): **261.5 s -> 7.0 s** (~37x faster, 22/22 pass; `producer-evidence.test.mjs` 217.3 s -> 6.3 s, `raw-evidence.test.mjs` 36.3 s -> 0.79 s). |
+| Batch durable journal appends in `Catalog::import_folder` (up to 256 entries / 512 KiB per `fdatasync`) + zero-clone `encode_record_from` | `crates/omadesign-engine/src/photo/catalog.rs` | Cuts 10,001-photo import from 10,001 individual `open+write+fdatasync` calls to ~40 (**250x fewer fsyncs**); `photo::catalog::tests::` dropped from **>190 s -> 53.9 s** (>3.5x faster even at load avg 68; 13/13 pass) and speeds up production folder imports. |
+| Switch site typecheck from `tsc` to `tsgo` (`@typescript/native-preview`) | `site/package.json`, `site/bun.lock` | `bun run typecheck`: **79.2 s cold / 39.5 s warm -> 4.6 s** (8.5x-17.1x faster, 0 errors; `typecheck:tsc` retained). |
+| Reuse template git repo + 4-way concurrency in `serialized-cargo.test.mjs`, `core.fsync=none` in `oma-cleanup.test.mjs`, skip `mise` shim in `ci-local.test.mjs`, move `suite-contract.yml` off GitHub-hosted `ubuntu-latest` to Blacksmith | `scripts/{serialized-cargo,oma-cleanup,ci-local}.test.mjs`, `.github/workflows/suite-contract.yml` | `serialized-cargo.test.mjs` 27.6 s -> 20.3 s (15/15), `oma-cleanup.test.mjs` 15.8 s -> 11.9 s, `ci-local.test.mjs` fixed and passing (16/16); zero GitHub-hosted runners remain. |
+| System `ld.lld` fallback in `scripts/aarch64-lld-cc` when rustup `gcc-ld/` is absent | `scripts/aarch64-lld-cc` | Prevents silent GNU `ld` fallback on distro toolchains (e.g. Arch Linux `sysroot=/usr`) where `/usr/bin/ld.lld` is installed. |
+
 ## Not done yet
 
 - **Further split `omadesign-engine` if needed.** The initial 11-crate split cut root `omadesign` roughly in half and isolated C/C++ FFI, `ort`, `mlua`, `arboard`, 3D, and content crates from UI edits; subdividing `omadesign-engine` further is optional future work.
