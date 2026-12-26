@@ -659,9 +659,7 @@ fn inner_shadow(pm: &mut Pixmap, dx: f32, dy: f32, sigma: f32, color: Rgba) {
     blur_alpha(pm, sigma);
     tint_alpha(pm, color);
     clip_to_alpha(pm, &src);
-    let shadow = pm.clone();
-    pm.data_mut().copy_from_slice(src.data());
-    blit_over(pm, &shadow);
+    blit_under(pm, &src);
 }
 
 fn tint_alpha(pm: &mut Pixmap, color: Rgba) {
@@ -669,13 +667,17 @@ fn tint_alpha(pm: &mut Pixmap, color: Rgba) {
     let cg = color.g as f32 / 255.0;
     let cb = color.b as f32 / 255.0;
     let ca = color.a as f32 / 255.0;
-    let data = pm.data_mut();
-    for px in data.chunks_exact_mut(4) {
-        let a = (px[3] as f32 / 255.0) * ca;
-        px[0] = (cr * a * 255.0).round() as u8;
-        px[1] = (cg * a * 255.0).round() as u8;
-        px[2] = (cb * a * 255.0).round() as u8;
-        px[3] = (a * 255.0).round() as u8;
+    let lut: [[u8; 4]; 256] = std::array::from_fn(|alpha| {
+        let a = (alpha as f32 / 255.0) * ca;
+        [
+            (cr * a * 255.0).round() as u8,
+            (cg * a * 255.0).round() as u8,
+            (cb * a * 255.0).round() as u8,
+            (a * 255.0).round() as u8,
+        ]
+    });
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        px.copy_from_slice(&lut[px[3] as usize]);
     }
 }
 
@@ -706,6 +708,13 @@ fn blit_over(dst: &mut Pixmap, src: &Pixmap) {
     let s = src.data();
     let d = dst.data_mut();
     for (di, si) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+        if si[3] == 0 {
+            continue;
+        }
+        if si[3] == 255 {
+            di.copy_from_slice(si);
+            continue;
+        }
         let sa = si[3] as f32 / 255.0;
         let da = di[3] as f32 / 255.0;
         let out_a = sa + da * (1.0 - sa);
@@ -713,12 +722,42 @@ fn blit_over(dst: &mut Pixmap, src: &Pixmap) {
             di.copy_from_slice(&[0, 0, 0, 0]);
             continue;
         }
+        let inv_sa = 1.0 - sa;
         for c in 0..3 {
             let sc = si[c] as f32;
             let dc = di[c] as f32;
-            di[c] = (sc + dc * (1.0 - sa)).round().clamp(0.0, 255.0) as u8;
+            di[c] = (sc + dc * inv_sa).round().clamp(0.0, 255.0) as u8;
         }
         di[3] = (out_a * 255.0).round() as u8;
+    }
+}
+
+/// Composite `dst` over `backdrop` in place without cloning `dst`.
+fn blit_under(dst: &mut Pixmap, backdrop: &Pixmap) {
+    let b = backdrop.data();
+    let d = dst.data_mut();
+    for (si, bi) in d.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
+        if si[3] == 0 {
+            si.copy_from_slice(bi);
+            continue;
+        }
+        if si[3] == 255 {
+            continue;
+        }
+        let sa = si[3] as f32 / 255.0;
+        let da = bi[3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a < 1e-6 {
+            si.copy_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        let inv_sa = 1.0 - sa;
+        for c in 0..3 {
+            let sc = si[c] as f32;
+            let dc = bi[c] as f32;
+            si[c] = (sc + dc * inv_sa).round().clamp(0.0, 255.0) as u8;
+        }
+        si[3] = (out_a * 255.0).round() as u8;
     }
 }
 
