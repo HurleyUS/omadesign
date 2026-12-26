@@ -383,8 +383,7 @@ fn blur(pm: &mut Pixmap, sigma: f32) {
             )
             .unwrap();
             if let Some(mut cropped) = pm.clone_rect(rect) {
-                box_blur(&mut cropped, r);
-                box_blur(&mut cropped, (r - 1).max(1));
+                box_blur_pair(&mut cropped, r, (r - 1).max(1));
                 let row_bytes = (right - left) * 4;
                 for (y, row) in cropped.data().chunks_exact(row_bytes).enumerate() {
                     let start = ((top + y) * width + left) * 4;
@@ -394,8 +393,25 @@ fn blur(pm: &mut Pixmap, sigma: f32) {
             }
         }
     }
-    box_blur(pm, r);
-    box_blur(pm, (r - 1).max(1));
+    box_blur_pair(pm, r, (r - 1).max(1));
+}
+
+#[inline(always)]
+fn kernel_recip(divisor: i32) -> u64 {
+    if divisor <= 4096 {
+        (1u64 << 32) / divisor as u64 + 1
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+fn div_kernel(sum: i32, divisor: i32, recip: u64) -> u8 {
+    if recip != 0 {
+        ((sum as u64 * recip) >> 32) as u8
+    } else {
+        (sum / divisor) as u8
+    }
 }
 
 /// Tint replaces RGB completely, so its blur input needs only the alpha plane.
@@ -413,6 +429,7 @@ fn blur_alpha(pm: &mut Pixmap, sigma: f32) {
     for radius in [radius, (radius - 1).max(1)] {
         let r = radius as usize;
         let divisor = (2 * r + 1) as i32;
+        let recip = kernel_recip(divisor);
         for (source, destination) in alpha
             .chunks_exact(width)
             .zip(temporary.chunks_exact_mut(width))
@@ -421,13 +438,28 @@ fn blur_alpha(pm: &mut Pixmap, sigma: f32) {
                 .iter()
                 .map(|value| *value as i32)
                 .sum();
-            for (x, value) in destination.iter_mut().enumerate() {
-                *value = (sum / divisor) as u8;
-                if x + r + 1 < width {
+            if width > 2 * r + 1 {
+                for x in 0..r {
+                    destination[x] = div_kernel(sum, divisor, recip);
                     sum += source[x + r + 1] as i32;
                 }
-                if x >= r {
+                for x in r..width - r - 1 {
+                    destination[x] = div_kernel(sum, divisor, recip);
+                    sum += source[x + r + 1] as i32 - source[x - r] as i32;
+                }
+                for x in width - r - 1..width {
+                    destination[x] = div_kernel(sum, divisor, recip);
                     sum -= source[x - r] as i32;
+                }
+            } else {
+                for (x, value) in destination.iter_mut().enumerate() {
+                    *value = div_kernel(sum, divisor, recip);
+                    if x + r + 1 < width {
+                        sum += source[x + r + 1] as i32;
+                    }
+                    if x >= r {
+                        sum -= source[x - r] as i32;
+                    }
                 }
             }
         }
@@ -439,7 +471,7 @@ fn blur_alpha(pm: &mut Pixmap, sigma: f32) {
         }
         for (y, row) in alpha.chunks_exact_mut(width).enumerate() {
             for (value, sum) in row.iter_mut().zip(&sums) {
-                *value = (sum / divisor) as u8;
+                *value = div_kernel(*sum, divisor, recip);
             }
             if y + r + 1 < height {
                 for (sum, value) in sums
@@ -461,13 +493,29 @@ fn blur_alpha(pm: &mut Pixmap, sigma: f32) {
     }
 }
 
+fn box_blur_pair(pm: &mut Pixmap, r1: i32, r2: i32) {
+    let stride = pm.width() as usize * 4;
+    let mut tmp = vec![0u8; pm.data().len()];
+    let mut sums = vec![0i32; stride];
+    box_blur_with_scratch(pm, r1, &mut tmp, &mut sums);
+    box_blur_with_scratch(pm, r2, &mut tmp, &mut sums);
+}
+
+#[cfg(test)]
 fn box_blur(pm: &mut Pixmap, radius: i32) {
+    let stride = pm.width() as usize * 4;
+    let mut tmp = vec![0u8; pm.data().len()];
+    let mut sums = vec![0i32; stride];
+    box_blur_with_scratch(pm, radius, &mut tmp, &mut sums);
+}
+
+fn box_blur_with_scratch(pm: &mut Pixmap, radius: i32, tmp: &mut [u8], sums: &mut [i32]) {
     let r = radius.max(1) as usize;
     let n = (2 * r + 1) as i32;
+    let recip = kernel_recip(n);
     let w = pm.width() as usize;
     let h = pm.height() as usize;
     let stride = w * 4;
-    let mut tmp = vec![0u8; pm.data().len()];
     // Keep the original zero padding and integer rounding at each pass, but
     // visit adjacent RGBA pixels together instead of rescanning each channel.
     for (src, dst) in pm
@@ -481,35 +529,69 @@ fn box_blur(pm: &mut Pixmap, radius: i32) {
                 acc[c] += pixel[c] as i32;
             }
         }
-        for (x, pixel) in dst.chunks_exact_mut(4).enumerate() {
-            for c in 0..4 {
-                pixel[c] = (acc[c] / n) as u8;
-            }
-            if x + r + 1 < w {
+        if w > 2 * r + 1 {
+            for x in 0..r {
+                let pixel = &mut dst[x * 4..][..4];
+                for c in 0..4 {
+                    pixel[c] = div_kernel(acc[c], n, recip);
+                }
                 let entering = &src[(x + r + 1) * 4..][..4];
                 for c in 0..4 {
                     acc[c] += entering[c] as i32;
                 }
             }
-            if x >= r {
+            for x in r..w - r - 1 {
+                let pixel = &mut dst[x * 4..][..4];
+                for c in 0..4 {
+                    pixel[c] = div_kernel(acc[c], n, recip);
+                }
+                let entering = &src[(x + r + 1) * 4..][..4];
+                let leaving = &src[(x - r) * 4..][..4];
+                for c in 0..4 {
+                    acc[c] += entering[c] as i32 - leaving[c] as i32;
+                }
+            }
+            for x in w - r - 1..w {
+                let pixel = &mut dst[x * 4..][..4];
+                for c in 0..4 {
+                    pixel[c] = div_kernel(acc[c], n, recip);
+                }
                 let leaving = &src[(x - r) * 4..][..4];
                 for c in 0..4 {
                     acc[c] -= leaving[c] as i32;
+                }
+            }
+        } else {
+            for (x, pixel) in dst.chunks_exact_mut(4).enumerate() {
+                for c in 0..4 {
+                    pixel[c] = div_kernel(acc[c], n, recip);
+                }
+                if x + r + 1 < w {
+                    let entering = &src[(x + r + 1) * 4..][..4];
+                    for c in 0..4 {
+                        acc[c] += entering[c] as i32;
+                    }
+                }
+                if x >= r {
+                    let leaving = &src[(x - r) * 4..][..4];
+                    for c in 0..4 {
+                        acc[c] -= leaving[c] as i32;
+                    }
                 }
             }
         }
     }
     // A row of column sums makes the vertical pass contiguous too. Its input
     // is now entirely in tmp, so write directly back without another pixmap.
-    let mut sums = vec![0i32; stride];
+    sums.fill(0);
     for row in tmp[..(r + 1).min(h) * stride].chunks_exact(stride) {
         for (sum, value) in sums.iter_mut().zip(row) {
             *sum += *value as i32;
         }
     }
     for (y, row) in pm.data_mut().chunks_exact_mut(stride).enumerate() {
-        for (value, sum) in row.iter_mut().zip(&sums) {
-            *value = (sum / n) as u8;
+        for (value, sum) in row.iter_mut().zip(sums.iter()) {
+            *value = div_kernel(*sum, n, recip);
         }
         if y + r + 1 < h {
             let entering = &tmp[(y + r + 1) * stride..][..stride];
