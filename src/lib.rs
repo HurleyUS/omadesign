@@ -1,6 +1,7 @@
 pub(crate) mod actions;
 pub mod agent;
 pub mod app;
+pub mod cli;
 pub mod asset_browser;
 mod project_dialogs;
 #[doc(hidden)]

@@ -37,6 +37,12 @@ The workspace comprises 11 crates (10 explicit `[workspace] members` plus `vendo
 
 Run the suite across the workspace with `cargo test --workspace --lib`.
 
+## COMPUTE WINS (2026-12-26)
+
+| Change | Where | Effect |
+| --- | --- | --- |
+| `--help` / `-h` exit without a window | `src/cli.rs`, `src/main.rs` | Installed `omadesign --help` with `WAYLAND_DISPLAY=wayland-1` stayed running until killed (timeout 3 s, rc 124). After this change it prints usage and exits 0 in about 10 ms, with or without a display. |
+
 ## Not done yet
 
 - **Further split `omadesign-engine` if needed.** The initial 11-crate split cut root `omadesign` roughly in half and isolated C/C++ FFI, `ort`, `mlua`, `arboard`, 3D, and content crates from UI edits; subdividing `omadesign-engine` further is optional future work.

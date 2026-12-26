@@ -47,7 +47,7 @@ That is the whole line. It picks aarch64 or x86_64, downloads the latest
 release, checks its SHA-256, and puts the app in `~/.local`. Nothing is
 written to `/usr`. That is the install path on immutable systems
 (Silverblue, Bazzite, NixOS, SteamOS desktop) as well as Omarchy.
-Run `omadesign --version` to confirm. If the short command is missing,
+Run `omadesign --version` to confirm. `omadesign --help` prints headless flags and exits. If the short command is missing,
 run `~/.local/bin/omadesign` or add `~/.local/bin` to PATH.
 
 Tarball by hand:
