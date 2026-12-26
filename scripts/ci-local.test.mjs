@@ -38,11 +38,14 @@ const SYNTH_ALLOW_LINE = `const token = "${SYNTH_TOKEN}"; // ${'gitleaks' + ':al
 
 function resolveBinary(name, fallbacks = []) {
   const pathDirs = (process.env.PATH || '').split(':').filter(Boolean);
-  for (const dir of [...pathDirs, ...fallbacks]) {
+  for (const dir of [...pathDirs, ...fallbacks, '/usr/bin', '/bin']) {
     const candidate = path.join(dir, name);
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
-      return fs.realpathSync(candidate);
+      const resolved = fs.realpathSync(candidate);
+      // Skip mise shims which require host ~/.config/mise trust under isolated HOME.
+      if (name !== 'mise' && path.basename(resolved) === 'mise') continue;
+      return resolved;
     } catch {
       // continue
     }

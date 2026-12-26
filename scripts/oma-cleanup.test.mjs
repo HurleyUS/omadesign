@@ -69,7 +69,7 @@ function cleanupDir(dir) {
 }
 
 function git(cwd, args, extraEnv = {}, input = undefined) {
-  return execFileSync('git', args, {
+  return execFileSync('git', ['-c', 'core.fsync=none', ...args], {
     cwd,
     env: { ...BASE_GIT_ENV, ...extraEnv },
     encoding: 'utf8',

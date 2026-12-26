@@ -16,7 +16,10 @@ concurrency:
 jobs:
   contract-and-plan:
     name: Validate contract and plan fixtures (no product qualification)
-    runs-on: ubuntu-latest
+    # Blacksmith does not serve personal GitHub accounts; personal repositories
+    # validate locally via scripts/ci-local.sh instead of using GitHub-hosted runners.
+    if: github.event.repository.owner.type == 'Organization'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -110,10 +110,38 @@ function sha256(bytes) {
  * Args: fixture and Git arguments. Returns trimmed output or throws on failure.
  */
 function git(fixture, ...args) {
-  return execFileSync('git', ['-C', fixture.worktree, ...args], {
+  return execFileSync('git', ['-C', fixture.worktree, '-c', 'core.fsync=none', ...args], {
     env: fixture.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 }
+
+let templateRepo = null;
+function getTemplateRepo(artifacts, env) {
+  if (templateRepo) return templateRepo;
+  const dir = fs.mkdtempSync(path.join(artifacts, 'serialized-cargo-template-'));
+  const worktree = path.join(dir, 'canonical');
+  fs.mkdirSync(worktree);
+  const runGit = (...args) => execFileSync('git', ['-C', worktree, '-c', 'core.fsync=none', ...args], {
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  runGit('init', '--quiet', '--template=');
+  fs.writeFileSync(path.join(worktree, 'Cargo.toml'), '[package]\nname = "receipt-fixture"\nversion = "0.0.0"\n');
+  const revisions = [];
+  for (const marker of ['A', 'B']) {
+    fs.writeFileSync(path.join(worktree, 'source.txt'), marker + '\n');
+    runGit('add', 'Cargo.toml', 'source.txt');
+    runGit('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Fixture ' + marker);
+    revisions.push(runGit('rev-parse', 'HEAD'));
+  }
+  templateRepo = { dir, worktree, revisions };
+  return templateRepo;
+}
+test.after(() => {
+  if (templateRepo) {
+    fs.rmSync(templateRepo.dir, { recursive: true, force: true });
+    templateRepo = null;
+  }
+});
 
 /**
  * Stop an owned helper process group.
@@ -158,22 +186,16 @@ async function withFixture(run) {
   };
   try {
     assert.ok(directory.startsWith('/home/'));
-    for (const name of ['bin', 'canonical', 'scratch', 'target']) fs.mkdirSync(path.join(directory, name));
+    for (const name of ['bin', 'scratch', 'target']) fs.mkdirSync(path.join(directory, name));
     fs.writeFileSync(path.join(directory, 'bin/cargo'), '#!' + process.execPath + '\n' + mockCargo, { mode: 0o700 });
     fs.writeFileSync(fixture.config, JSON.stringify({
       scratch: fixture.scratch,
       lock: path.join(fixture.scratch, 'build.lock'),
       repositories: { fixture: { worktree: fixture.worktree, target: fixture.target } },
     }, null, 2) + '\n');
-    git(fixture, 'init', '--quiet', '--template=');
-    fs.writeFileSync(path.join(fixture.worktree, 'Cargo.toml'), '[package]\nname = "receipt-fixture"\nversion = "0.0.0"\n');
-    fixture.revisions = [];
-    for (const marker of ['A', 'B']) {
-      fs.writeFileSync(path.join(fixture.worktree, 'source.txt'), marker + '\n');
-      git(fixture, 'add', 'Cargo.toml', 'source.txt');
-      git(fixture, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Fixture ' + marker);
-      fixture.revisions.push(git(fixture, 'rev-parse', 'HEAD'));
-    }
+    const template = getTemplateRepo(artifacts, fixture.env);
+    fs.cpSync(template.worktree, fixture.worktree, { recursive: true });
+    fixture.revisions = [...template.revisions];
     return await run(fixture);
   } finally {
     for (const child of fixture.children) stop(child.process);
@@ -315,6 +337,7 @@ function assertExecutable(fixture, record, bytes) {
   }]);
 }
 
+describe('serialized-cargo', { concurrency: 4 }, () => {
 test('cached streamed artifact binds the exact binary, source and arguments while preserving test stdout', async () => {
   await withFixture(async fixture => {
     fs.mkdirSync(path.dirname(fixture.executable), { recursive: true });
@@ -679,4 +702,5 @@ test('malformed revisions, commands, repositories and receipt format overrides a
       assert.equal(git(fixture, 'rev-parse', 'HEAD'), fixture.revisions[1]);
     }
   });
+});
 });
