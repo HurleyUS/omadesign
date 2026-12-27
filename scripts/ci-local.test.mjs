@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile as execFileCb } from 'node:child_process';
+import { execFile as execFileCb, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
@@ -60,15 +60,45 @@ const REAL_GITLEAKS = resolveBinary('gitleaks', [
 const REAL_GIT = resolveBinary('git');
 const REAL_PYTHON3 = resolveBinary('python3');
 const REAL_BASH = resolveBinary('bash');
+const REAL_MKFIFO = resolveBinary('mkfifo');
+const REAL_STAT = resolveBinary('stat');
+const REAL_TAR = resolveBinary('tar');
+
+function getFsType(dir) {
+  try {
+    return execFileSync(REAL_STAT, ['-f', '-c', '%T', '--', dir], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    }).trim();
+  } catch {
+    return '';
+  }
+}
 
 function getScratchBase() {
-  const raw = process.env.TMPDIR || os.tmpdir();
-  const base = fs.realpathSync(raw);
-  assert.ok(
-    base !== ROOT && !base.startsWith(ROOT + path.sep),
-    `Test scratch base must be disjoint from repo root: ${base}`,
-  );
-  return base;
+  const candidates = [];
+  if (process.env.TMPDIR) {
+    candidates.push(process.env.TMPDIR);
+  }
+  const homeCache = path.join(os.homedir(), '.cache');
+  candidates.push(homeCache);
+  candidates.push(os.tmpdir());
+
+  for (const raw of candidates) {
+    try {
+      if (raw === homeCache) {
+        fs.mkdirSync(raw, { recursive: true });
+      }
+      const base = fs.realpathSync(raw);
+      if (base === ROOT || base.startsWith(ROOT + path.sep)) continue;
+      const fsType = getFsType(base);
+      if (raw !== os.tmpdir() && (fsType === 'tmpfs' || fsType === 'ramfs')) continue;
+      return base;
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error('Could not find a disk-backed scratch base outside repository root');
 }
 
 function makeFixtureRoot(prefix) {
@@ -81,28 +111,52 @@ function writeExecutable(filePath, content) {
   fs.chmodSync(filePath, 0o755);
 }
 
-function createStubToolchain(binDir, { includeGitleaks = true, includeGit = true } = {}) {
+function createStubToolchain(
+  binDir,
+  {
+    includeGitleaks = true,
+    includeGit = true,
+    includeInkscape = false,
+    cargoLogFile = '',
+    envDumpFile = '',
+    workspaceCrates = WORKSPACE_CRATES,
+  } = {},
+) {
   fs.mkdirSync(binDir, { recursive: true });
 
   const metaJson = JSON.stringify({
-    workspace_members: WORKSPACE_CRATES.map((n) => `${n} 0.6.10 (path+file:///repo)`),
-    packages: WORKSPACE_CRATES.map((n) => ({
+    workspace_members: workspaceCrates.map((n) => `${n} 0.6.10 (path+file:///repo)`),
+    packages: workspaceCrates.map((n) => ({
       name: n,
       id: `${n} 0.6.10 (path+file:///repo)`,
     })),
   });
 
+  const logSnippet = cargoLogFile
+    ? `printf '%s\\n' "$*" >> ${JSON.stringify(cargoLogFile)}\n`
+    : '';
+  const envSnippet = envDumpFile
+    ? `if [[ "\${1:-}" == "clippy" && "\${2:-}" != "--version" ]]; then
+  env > ${JSON.stringify(envDumpFile)}
+fi\n`
+    : '';
+
   writeExecutable(
     path.join(binDir, 'cargo'),
     `#!/usr/bin/env bash
 set -euo pipefail
-case "\${1:-}" in
+${logSnippet}${envSnippet}case "\${1:-}" in
   --version) echo "cargo 1.90.0-stub" ;;
   metadata) printf '%s\\n' '${metaJson}' ;;
   *) exit 0 ;;
 esac
 `,
   );
+
+  if (includeInkscape) {
+    writeExecutable(path.join(binDir, 'inkscape'), '#!/bin/sh\nexit 0\n');
+    writeExecutable(path.join(binDir, 'rsvg-convert'), '#!/bin/sh\nexit 0\n');
+  }
 
   fs.symlinkSync(REAL_NODE, path.join(binDir, 'node'));
   fs.symlinkSync(REAL_PYTHON3, path.join(binDir, 'python3'));
@@ -113,11 +167,11 @@ esac
   if (includeGit) {
     fs.symlinkSync(REAL_GIT, path.join(binDir, 'git'));
   } else {
-    // Minimal PATH without git: link standard coreutils + bash/sh/find/etc.
+    // Minimal PATH without git: link standard coreutils + bash/sh/find/stat/readlink/etc.
     for (const tool of [
       'bash', 'sh', 'find', 'mktemp', 'mkdir', 'rm', 'cp', 'mv', 'chmod',
       'dirname', 'basename', 'env', 'awk', 'grep', 'sed', 'tr', 'cat', 'uname',
-      'sort', 'tail', 'head', 'ls',
+      'sort', 'tail', 'head', 'ls', 'stat', 'readlink',
     ]) {
       try {
         const resolved = resolveBinary(tool);
@@ -151,7 +205,7 @@ function populateStubRepo(repoDir) {
   ]) {
     writeExecutable(path.join(repoDir, 'scripts', name), '#!/usr/bin/env bash\nexit 0\n');
   }
-  for (const name of ['release.sh', 'prepare-ml-runtime.sh', 'package-installer.sh']) {
+  for (const name of ['aarch64-lld-cc', 'release.sh', 'prepare-ml-runtime.sh', 'package-installer.sh']) {
     writeExecutable(path.join(repoDir, 'scripts', name), '#!/bin/sh\nexit 0\n');
   }
   fs.writeFileSync(
@@ -177,7 +231,7 @@ function populateStubRepo(repoDir) {
 }
 
 async function gitCmd(cwd, ...args) {
-  const { stdout } = await execFile(REAL_GIT, args, {
+  const { stdout } = await execFile(REAL_GIT, ['-c', 'core.fsync=none', ...args], {
     cwd,
     env: {
       PATH: '/usr/bin:/bin',
@@ -222,9 +276,9 @@ function buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, includeSystemPath = t
   return env;
 }
 
-async function runCiLocal(args, env) {
+async function runCiLocal(args, env, scriptPath = CI_LOCAL) {
   try {
-    const { stdout, stderr } = await execFile(REAL_BASH, ['--', CI_LOCAL, ...args], {
+    const { stdout, stderr } = await execFile(REAL_BASH, ['--', scriptPath, ...args], {
       env,
       maxBuffer: 10 * 1024 * 1024,
     });
@@ -256,8 +310,278 @@ async function withFixture(fn, opts = {}) {
   }
 }
 
-test('ci-local.sh CLI options, strict bool/int validation, and strict vs skip-gitleaks policy', { concurrency: 3 }, async (t) => {
-  await withFixture(async ({ homeDir, tmpDir, binDir, repoDir }) => {
+function stripRustStringsAndComments(source) {
+  let out = '';
+  let i = 0;
+  let blockDepth = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (blockDepth > 0) {
+      if (ch === '/' && next === '*') {
+        blockDepth++;
+        out += '  ';
+        i += 2;
+      } else if (ch === '*' && next === '/') {
+        blockDepth--;
+        out += '  ';
+        i += 2;
+      } else {
+        out += ch === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < source.length && source[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      blockDepth = 1;
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    // Raw string literals: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if ((ch === 'r' || ((ch === 'b' || ch === 'c') && next === 'r')) &&
+        (i === 0 || !/[A-Za-z0-9_]/.test(source[i - 1]))) {
+      let j = ch === 'r' ? i + 1 : i + 2;
+      let hashes = 0;
+      while (source[j] === '#') {
+        hashes++;
+        j++;
+      }
+      if (source[j] === '"') {
+        out += ' '.repeat(j - i + 1);
+        i = j + 1;
+        const endSeq = '"' + '#'.repeat(hashes);
+        while (i < source.length) {
+          if (source.startsWith(endSeq, i)) {
+            out += ' '.repeat(endSeq.length);
+            i += endSeq.length;
+            break;
+          }
+          out += source[i] === '\n' ? '\n' : ' ';
+          i++;
+        }
+        continue;
+      }
+    }
+    // Char / byte-char literals ('"', b'"', '\'', '\x22', '\u{22}', '🦀') without matching lifetimes ('a, '_).
+    if (ch === "'") {
+      if (next === '\\') {
+        let endIdx = -1;
+        if (source[i + 2] === 'x' && source[i + 5] === "'") {
+          endIdx = i + 6;
+        } else if (source[i + 2] === 'u' && source[i + 3] === '{') {
+          const closeBrace = source.indexOf('}', i + 4);
+          if (closeBrace !== -1 && source[closeBrace + 1] === "'" && !source.slice(i, closeBrace).includes('\n')) {
+            endIdx = closeBrace + 2;
+          }
+        } else if (i + 3 < source.length && source[i + 2] !== '\n' && source[i + 3] === "'") {
+          endIdx = i + 4;
+        }
+        if (endIdx !== -1) {
+          out += ' '.repeat(endIdx - i);
+          i = endIdx;
+          continue;
+        }
+      } else if (next !== undefined && next !== "'" && next !== '\n' && next !== '\r') {
+        const cp = source.codePointAt(i + 1);
+        const charLen = cp !== undefined && cp > 0xffff ? 2 : 1;
+        if (source[i + 1 + charLen] === "'") {
+          const len = charLen + 2;
+          out += ' '.repeat(len);
+          i += len;
+          continue;
+        }
+      }
+    }
+    if (ch === '"') {
+      out += ' ';
+      i++;
+      while (i < source.length) {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          out += source[i + 1] === '\n' ? ' \n' : '  ';
+          i += 2;
+          continue;
+        }
+        if (source[i] === '"') {
+          out += ' ';
+          i++;
+          break;
+        }
+        out += source[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function collectRsFiles(dir) {
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectRsFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+function extractTomlSection(tomlText, header) {
+  const lines = tomlText.split('\n');
+  let inSection = false;
+  const body = [];
+  for (const rawLine of lines) {
+    // Strip unquoted `#` comments so commented-out lints never satisfy checks.
+    let inQuotes = false;
+    let clean = '';
+    for (let i = 0; i < rawLine.length; i++) {
+      const c = rawLine[i];
+      if (c === '"' && rawLine[i - 1] !== '\\') {
+        inQuotes = !inQuotes;
+      } else if (c === '#' && !inQuotes) {
+        break;
+      }
+      clean += c;
+    }
+    const trimmed = clean.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      if (inSection) break;
+      if (trimmed === `[${header}]`) {
+        inSection = true;
+      }
+      continue;
+    }
+    if (inSection) {
+      body.push(trimmed);
+    }
+  }
+  return body.join('\n');
+}
+
+test('#486 workspace unsafe-code guardrails enforce forbid(unsafe_code) across pure-safe crates and documented unsafe in FFI bridges', () => {
+  // Lexer self-test: char/byte-char quotes must not invert double-quote parity, and block comments strip across lines.
+  const lexerProbe = stripRustStringsAndComments(
+    `const Q: char = '"';\nconst BQ: u8 = b'"';\nconst SQ: char = '\\'';\n/*\nunsafe { ok_comment(); }\n*/\nfn f() { unsafe { boom(); } }\n`,
+  );
+  assert.doesNotMatch(lexerProbe, /ok_comment/);
+  assert.match(lexerProbe, /\bfn f\(\) \{ unsafe \{ boom\(\); \} \}/);
+
+  const rootToml = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
+  const wsRustLints = extractTomlSection(rootToml, 'workspace.lints.rust');
+  const wsClippyLints = extractTomlSection(rootToml, 'workspace.lints.clippy');
+  const rootLints = extractTomlSection(rootToml, 'lints');
+  assert.match(wsRustLints, /^unsafe_code\s*=\s*"forbid"$/m);
+  assert.match(wsClippyLints, /^undocumented_unsafe_blocks\s*=\s*"deny"$/m);
+  assert.match(rootLints, /^workspace\s*=\s*true$/m);
+
+  const workspaceSec = extractTomlSection(rootToml, 'workspace');
+  const membersMatch = workspaceSec.match(/members\s*=\s*\[([\s\S]*?)\]/);
+  assert.ok(membersMatch, 'Expected [workspace] members array in Cargo.toml');
+  const members = [...membersMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(members.includes('.'));
+
+  const ffiCrates = new Set(['crates/omadesign-lcms', 'crates/omadesign-libraw']);
+  for (const member of members) {
+    const manifestPath = member === '.' ? path.join(ROOT, 'Cargo.toml') : path.join(ROOT, member, 'Cargo.toml');
+    const manifest = fs.readFileSync(manifestPath, 'utf8');
+    if (ffiCrates.has(member)) {
+      const rustSec = extractTomlSection(manifest, 'lints.rust');
+      const clippySec = extractTomlSection(manifest, 'lints.clippy');
+      assert.match(rustSec, /^unsafe_op_in_unsafe_fn\s*=\s*"deny"$/m, `${member} must deny unsafe_op_in_unsafe_fn`);
+      const allLine = clippySec.split('\n').find((l) => /^all\s*=\s*\{/.test(l)) || '';
+      assert.match(allLine, /\blevel\s*=\s*"deny"/, `${member} must set clippy::all level = "deny"`);
+      assert.match(allLine, /\bpriority\s*=\s*-1\b/, `${member} must set clippy::all priority = -1`);
+      assert.match(clippySec, /^undocumented_unsafe_blocks\s*=\s*"deny"$/m, `${member} must deny undocumented_unsafe_blocks`);
+      assert.match(clippySec, /^missing_safety_doc\s*=\s*"deny"$/m, `${member} must deny missing_safety_doc`);
+    } else {
+      const lintsSec = extractTomlSection(manifest, 'lints');
+      assert.match(lintsSec, /^workspace\s*=\s*true$/m, `${member} must inherit [lints] workspace = true`);
+      assert.equal(extractTomlSection(manifest, 'lints.rust'), '', `${member} must not shadow [lints.rust]`);
+      assert.equal(extractTomlSection(manifest, 'lints.clippy'), '', `${member} must not shadow [lints.clippy]`);
+    }
+  }
+
+  // 11th workspace member (vendor/affinity) keeps crate-level #![forbid(unsafe_code)].
+  const affinityLib = fs.readFileSync(path.join(ROOT, 'vendor', 'affinity', 'src', 'lib.rs'), 'utf8');
+  assert.match(affinityLib, /^#!\[forbid\(unsafe_code\)\]/m);
+
+  // Zero code-level `unsafe` or `allow/expect(unsafe_code)` in root src/, build.rs, examples,
+  // #[path]-included vendor/oma-ui files, or pure-safe crates.
+  const pureSafeTargets = [
+    path.join(ROOT, 'build.rs'),
+    path.join(ROOT, 'examples', 'product_media.rs'),
+    ...collectRsFiles(path.join(ROOT, 'src')),
+    ...collectRsFiles(path.join(ROOT, 'vendor', 'oma-ui')),
+    ...members
+      .filter((m) => m !== '.' && !ffiCrates.has(m))
+      .flatMap((m) => collectRsFiles(path.join(ROOT, m))),
+  ];
+  for (const rsFile of pureSafeTargets) {
+    const raw = fs.readFileSync(rsFile, 'utf8');
+    const codeOnly = stripRustStringsAndComments(raw);
+    assert.doesNotMatch(
+      codeOnly,
+      /\bunsafe\b/,
+      `Pure-safe file must contain zero code-level unsafe: ${path.relative(ROOT, rsFile)}`,
+    );
+    assert.doesNotMatch(
+      codeOnly,
+      /\b(allow|expect)\s*\([^)]*unsafe_code/,
+      `Pure-safe file must contain zero allow/expect(unsafe_code): ${path.relative(ROOT, rsFile)}`,
+    );
+  }
+
+  // Every `unsafe {`, `unsafe impl`, or `unsafe extern "C" {` in FFI bridges carries a preceding `// SAFETY:` comment.
+  // Strip comments/strings once per file so multi-line block comments and strings preserve exact 1:1 line numbers.
+  for (const ffiDir of ffiCrates) {
+    for (const rsFile of collectRsFiles(path.join(ROOT, ffiDir))) {
+      const raw = fs.readFileSync(rsFile, 'utf8');
+      const lines = raw.split('\n');
+      const strippedLines = stripRustStringsAndComments(raw).split('\n');
+      assert.equal(strippedLines.length, lines.length, 'Lexer must preserve line count 1:1');
+      for (let idx = 0; idx < lines.length; idx++) {
+        const stripped = strippedLines[idx];
+        const needsSafety =
+          /\bunsafe\s*\{/.test(stripped) ||
+          /\bunsafe\s+impl\b/.test(stripped) ||
+          /\bunsafe\s+extern(?:\s+"[^"]*")?\s*\{/.test(stripped);
+        if (!needsSafety) continue;
+        // Scan the contiguous `//` comment block immediately preceding this unsafe item.
+        let foundSafety = false;
+        for (let k = idx - 1; k >= 0; k--) {
+          const prev = lines[k].trim();
+          if (prev.includes('// SAFETY:')) {
+            foundSafety = true;
+            break;
+          }
+          if (!prev.startsWith('//')) {
+            break;
+          }
+        }
+        assert.ok(
+          foundSafety,
+          `Missing // SAFETY: comment before ${path.relative(ROOT, rsFile)}:${idx + 1}: ${lines[idx].trim()}`,
+        );
+      }
+    }
+  }
+});
+
+test('ci-local.sh CLI options, strict bool/int validation, strict vs skip-gitleaks policy, and non-vacuous cargo argv', { concurrency: 3 }, async (t) => {
+  await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
     const baseEnv = (extra = {}) => buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, extra });
 
     const cases = [
@@ -276,14 +600,23 @@ test('ci-local.sh CLI options, strict bool/int validation, and strict vs skip-gi
           ['FLEET_CI_SKIP_GITLEAKS', 'yes'],
           ['FLEET_CI_CARGO_OFFLINE', '2'],
           ['FLEET_CI_REQUIRE_GITLEAKS', 'on'],
+          ['FLEET_CI_REQUIRE_INKSCAPE', 'maybe'],
+          ['OMADESIGN_CI_REQUIRE_INKSCAPE', 'maybe'],
+          ['FLEET_CI_CLIPPY_DENY_WARNINGS', 'all'],
         ]) {
           const res = await runCiLocal([], baseEnv({ [k]: v }));
           assert.equal(res.code, 1, `${k}=${v}: ${res.output}`);
           assert.match(res.output, /must be 0 or 1/);
         }
-        const badJobs = await runCiLocal([], baseEnv({ CARGO_BUILD_JOBS: '0' }));
-        assert.equal(badJobs.code, 1, badJobs.output);
-        assert.match(badJobs.output, /positive integer/);
+        for (const [k, v] of [
+          ['CARGO_BUILD_JOBS', '0'],
+          ['RUST_TEST_THREADS', 'abc'],
+          ['RAYON_NUM_THREADS', '-1'],
+        ]) {
+          const res = await runCiLocal([], baseEnv({ [k]: v }));
+          assert.equal(res.code, 1, `${k}=${v}: ${res.output}`);
+          assert.match(res.output, /positive integer/);
+        }
       }),
       t.test('strict / FLEET_CI_REQUIRE_GITLEAKS refuses --skip-gitleaks combos', async () => {
         const combos = [
@@ -301,12 +634,83 @@ test('ci-local.sh CLI options, strict bool/int validation, and strict vs skip-gi
           assert.match(res.output, /Refusing --skip-gitleaks/);
         }
       }),
+      t.test('decoupled --strict passes without inkscape, runs unconditional FFI --tests -D warnings, and honors opt-in flags', async () => {
+        const logBin = path.join(root, 'log-bin');
+        const cargoLog = path.join(root, 'cargo-argv.log');
+        createStubToolchain(logBin, { cargoLogFile: cargoLog });
+        // Minimal system path that excludes any host inkscape binary while keeping standard utils.
+        const noInkEnv = (extra = {}) =>
+          buildCleanEnv({ homeDir, tmpDir, binDir: logBin, repoDir, extra });
+
+        // 1) --strict without inkscape passes, skips only inkscape test, runs FFI --tests -- -D warnings, does NOT force workspace -D warnings.
+        fs.writeFileSync(cargoLog, '');
+        let res = await runCiLocal(['--strict'], noInkEnv());
+        assert.equal(res.code, 0, res.output);
+        let calls = fs.readFileSync(cargoLog, 'utf8').trim().split('\n');
+        assert.ok(
+          calls.some((c) => c === 'clippy --locked --workspace --lib --bin omadesign'),
+          `Expected workspace clippy without -D warnings under --strict alone:\n${calls.join('\n')}`,
+        );
+        assert.ok(
+          calls.some((c) => c === 'clippy --locked -p omadesign-lcms -p omadesign-libraw --tests -- -D warnings'),
+          `Expected unconditional FFI --tests -D warnings clippy:\n${calls.join('\n')}`,
+        );
+        assert.ok(
+          calls.some((c) => c.includes('-p omadesign-engine --lib') && c.includes('--skip text::svg_type::tests::svg_type_independent_appearance_and_editable_export')),
+          `Expected inkscape test skip when inkscape absent:\n${calls.join('\n')}`,
+        );
+
+        // 2) Opt-in FLEET_CI_CLIPPY_DENY_WARNINGS=1 and --frozen forward exact cargo flags.
+        fs.writeFileSync(cargoLog, '');
+        res = await runCiLocal(['--frozen'], noInkEnv({ FLEET_CI_CLIPPY_DENY_WARNINGS: '1' }));
+        assert.equal(res.code, 0, res.output);
+        calls = fs.readFileSync(cargoLog, 'utf8').trim().split('\n');
+        assert.ok(
+          calls.some((c) => c === 'clippy --frozen --workspace --lib --bin omadesign -- -D warnings'),
+          `Expected --frozen and -- -D warnings:\n${calls.join('\n')}`,
+        );
+        assert.ok(
+          calls.some((c) => c === 'clippy --frozen -p omadesign-lcms -p omadesign-libraw --tests -- -D warnings'),
+          `Expected --frozen on FFI clippy:\n${calls.join('\n')}`,
+        );
+        assert.ok(
+          !calls.some((c) => c.includes('--locked')),
+          `Expected zero --locked calls under --frozen:\n${calls.join('\n')}`,
+        );
+
+        // 3) FLEET_CI_REQUIRE_INKSCAPE=1 and OMADESIGN_CI_REQUIRE_INKSCAPE=1 fail closed when inkscape is absent.
+        for (const key of ['FLEET_CI_REQUIRE_INKSCAPE', 'OMADESIGN_CI_REQUIRE_INKSCAPE']) {
+          res = await runCiLocal([], noInkEnv({ [key]: '1' }));
+          assert.equal(res.code, 1, `${key}=1 should fail when inkscape absent: ${res.output}`);
+          assert.match(res.output, /inkscape and rsvg-convert are required/);
+        }
+
+        // 4) When both inkscape and rsvg-convert are present, omadesign-engine runs WITHOUT --skip.
+        const inkBin = path.join(root, 'ink-bin');
+        const inkLog = path.join(root, 'cargo-ink.log');
+        createStubToolchain(inkBin, { includeInkscape: true, cargoLogFile: inkLog });
+        res = await runCiLocal(
+          [],
+          buildCleanEnv({
+            homeDir,
+            tmpDir,
+            binDir: inkBin,
+            repoDir,
+            extra: { FLEET_CI_REQUIRE_INKSCAPE: '1' },
+          }),
+        );
+        assert.equal(res.code, 0, res.output);
+        const inkCalls = fs.readFileSync(inkLog, 'utf8').trim().split('\n');
+        const engineCall = inkCalls.find((c) => c.includes('-p omadesign-engine --lib'));
+        assert.ok(engineCall, `Expected omadesign-engine test call:\n${inkCalls.join('\n')}`);
+        assert.ok(!engineCall.includes('--skip'), `Expected no --skip when inkscape+rsvg-convert present: ${engineCall}`);
+      }),
     ];
     await Promise.all(cases);
   });
 });
 
-test('ci-local.sh fails closed when gitleaks is missing, allows non-strict skip, and rejects overrides first', async () => {
+test('ci-local.sh fails closed when gitleaks is missing, allows non-strict skip cleanly, and rejects overrides (including staged-only) first', async () => {
   await withFixture(
     async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
       const env = (extra = {}) => buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, extra });
@@ -316,10 +720,14 @@ test('ci-local.sh fails closed when gitleaks is missing, allows non-strict skip,
       assert.equal(res.code, 1, res.output);
       assert.match(res.output, /gitleaks is required on PATH/);
 
-      // Non-strict explicit skip passes with warning.
+      // Non-strict explicit skip passes with warning AND skips scripts/ci-local.test.mjs cleanly.
+      const sentinel = path.join(tmpDir, 'output.fifo');
+      fs.writeFileSync(sentinel, 'preserve-me\n');
       res = await runCiLocal(['--skip-gitleaks'], env());
       assert.equal(res.code, 0, res.output);
       assert.match(res.output, /Skipping gitleaks secret scan/);
+      assert.match(res.output, /Skipping scripts\/ci-local\.test\.mjs/);
+      assert.equal(fs.readFileSync(sentinel, 'utf8'), 'preserve-me\n', 'Caller adopted TMPDIR sentinel must survive');
 
       res = await runCiLocal([], env({ FLEET_CI_SKIP_GITLEAKS: '1' }));
       assert.equal(res.code, 0, res.output);
@@ -349,12 +757,23 @@ test('ci-local.sh fails closed when gitleaks is missing, allows non-strict skip,
       assert.equal(res.code, 1, res.output);
       assert.match(res.output, /Unexpected gitleaks override file/);
 
-      // Tracked .gitleaksignore even inside pruned target/ is rejected via git ls-files.
-      fs.mkdirSync(path.join(repoDir, 'target'), { recursive: true });
-      fs.writeFileSync(path.join(repoDir, 'target', '.gitleaksignore'), 'fake:fp:1\n');
-      await gitCmd(repoDir, 'add', '-f', 'target/.gitleaksignore');
+      // Staged-only root .gitleaksignore (staged then deleted from working tree) is caught via git ls-files -z.
+      fs.writeFileSync(rootIgnore, 'fake:fp:1\n');
+      await gitCmd(repoDir, 'add', '-f', '.gitleaksignore');
+      fs.unlinkSync(rootIgnore);
       res = await runCiLocal([], env());
-      await gitCmd(repoDir, 'rm', '-qf', 'target/.gitleaksignore');
+      await gitCmd(repoDir, 'rm', '-qf', '--cached', '.gitleaksignore');
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /Unexpected tracked gitleaks override file/);
+
+      // Staged-only .gitleaks.toml inside pruned target/ (deleted from working tree) is caught via git ls-files -z.
+      fs.mkdirSync(path.join(repoDir, 'target'), { recursive: true });
+      const targetToml = path.join(repoDir, 'target', '.gitleaks.toml');
+      fs.writeFileSync(targetToml, 'title = "staged-only"\n');
+      await gitCmd(repoDir, 'add', '-f', 'target/.gitleaks.toml');
+      fs.unlinkSync(targetToml);
+      res = await runCiLocal([], env());
+      await gitCmd(repoDir, 'rm', '-qf', '--cached', 'target/.gitleaks.toml');
       fs.rmSync(path.join(repoDir, 'target'), { recursive: true, force: true });
       assert.equal(res.code, 1, res.output);
       assert.match(res.output, /Unexpected tracked gitleaks override file/);
@@ -363,12 +782,15 @@ test('ci-local.sh fails closed when gitleaks is missing, allows non-strict skip,
   );
 });
 
-test('ci-local.sh rejects unsafe TMPDIR, symlinked .test-scratch, symlinked .git, and missing git', async () => {
+test('ci-local.sh hardens TMPDIR/XDG, dynamic env scrubbing, symlinks, workspace drift, and recursion guard', async () => {
   await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
     const realTmp = path.join(root, 'real-tmp');
     fs.mkdirSync(path.join(realTmp, 'sub'), { recursive: true });
     const symTmp = path.join(root, 'sym-tmp');
     fs.symlinkSync(realTmp, symTmp);
+    const roTmp = path.join(root, 'ro-tmp');
+    fs.mkdirSync(roTmp, { recursive: true });
+    fs.chmodSync(roTmp, 0o500);
 
     for (const badTmp of [
       symTmp,
@@ -377,6 +799,8 @@ test('ci-local.sh rejects unsafe TMPDIR, symlinked .test-scratch, symlinked .git
       'relative/tmp',
       `${realTmp}/../real-tmp`,
       '/',
+      `${realTmp}\ninjected`,
+      roTmp,
       repoDir,
       path.join(repoDir, 'scripts'),
       path.join(root, 'nonexistent-tmp'),
@@ -385,15 +809,68 @@ test('ci-local.sh rejects unsafe TMPDIR, symlinked .test-scratch, symlinked .git
         [],
         buildCleanEnv({ homeDir, tmpDir: badTmp, binDir, repoDir }),
       );
-      assert.equal(res.code, 1, `Expected unsafe TMPDIR=${badTmp} to fail: ${res.output}`);
+      assert.equal(res.code, 1, `Expected unsafe TMPDIR=${JSON.stringify(badTmp)} to fail: ${res.output}`);
     }
+    fs.chmodSync(roTmp, 0o700);
+
+    // Valid external TMPDIR (outside $HOME) upgrades cleanly to $HOME/.cache and cleans up CI_TMPDIR/CI_WORK on exit.
+    let res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir: realTmp, binDir, repoDir }));
+    assert.equal(res.code, 0, res.output);
+    const cacheEntries = fs.readdirSync(path.join(homeDir, '.cache'));
+    assert.deepEqual(cacheEntries, [], `Expected zero leftover CI_TMPDIR entries in HOME/.cache: ${cacheEntries}`);
+
+    // Symlinked HOME/.cache fails closed when fallback is triggered.
+    fs.rmSync(path.join(homeDir, '.cache'), { recursive: true, force: true });
+    fs.symlinkSync(realTmp, path.join(homeDir, '.cache'));
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir: realTmp, binDir, repoDir }));
+    fs.rmSync(path.join(homeDir, '.cache'), { force: true });
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Refusing symlinked cache directory/);
 
     // Symlinked .test-scratch is rejected.
+    fs.rmSync(path.join(repoDir, '.test-scratch'), { recursive: true, force: true });
     fs.symlinkSync(realTmp, path.join(repoDir, '.test-scratch'));
-    let res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
     fs.rmSync(path.join(repoDir, '.test-scratch'), { force: true });
     assert.equal(res.code, 1, res.output);
     assert.match(res.output, /Refusing symlinked \.test-scratch/);
+
+    // Symlinked Cargo.toml is rejected.
+    const cargoBak = path.join(root, 'Cargo.toml.bak');
+    fs.renameSync(path.join(repoDir, 'Cargo.toml'), cargoBak);
+    fs.symlinkSync(cargoBak, path.join(repoDir, 'Cargo.toml'));
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+    fs.rmSync(path.join(repoDir, 'Cargo.toml'), { force: true });
+    fs.renameSync(cargoBak, path.join(repoDir, 'Cargo.toml'));
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Cargo\.toml missing or symlink/);
+
+    // Symlinked scripts/ directory is rejected.
+    const scriptsBak = path.join(root, 'scripts.bak');
+    fs.renameSync(path.join(repoDir, 'scripts'), scriptsBak);
+    fs.symlinkSync(scriptsBak, path.join(repoDir, 'scripts'));
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+    fs.rmSync(path.join(repoDir, 'scripts'), { force: true });
+    fs.renameSync(scriptsBak, path.join(repoDir, 'scripts'));
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /scripts directory missing or symlink/);
+
+    // Symlinked scripts/aarch64-lld-cc is rejected in Stage 1.
+    const lldBak = path.join(root, 'aarch64-lld-cc.bak');
+    fs.renameSync(path.join(repoDir, 'scripts', 'aarch64-lld-cc'), lldBak);
+    fs.symlinkSync(lldBak, path.join(repoDir, 'scripts', 'aarch64-lld-cc'));
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+    fs.rmSync(path.join(repoDir, 'scripts', 'aarch64-lld-cc'), { force: true });
+    fs.renameSync(lldBak, path.join(repoDir, 'scripts', 'aarch64-lld-cc'));
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Missing or symlinked sh script: scripts\/aarch64-lld-cc/);
+
+    // Symlinked scripts/ci-local.sh entrypoint is rejected.
+    const symScript = path.join(root, 'ci-local-link.sh');
+    fs.symlinkSync(CI_LOCAL, symScript);
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }), symScript);
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Refusing missing or symlinked script path/);
 
     // Symlinked .git is rejected.
     const symGitRepo = path.join(root, 'sym-git-repo');
@@ -402,9 +879,101 @@ test('ci-local.sh rejects unsafe TMPDIR, symlinked .test-scratch, symlinked .git
     res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: symGitRepo }));
     assert.equal(res.code, 1, res.output);
     assert.match(res.output, /Refusing symlinked \.git/);
+
+    // Same-repo recursion guard fails closed.
+    res = await runCiLocal(
+      [],
+      buildCleanEnv({
+        homeDir,
+        tmpDir,
+        binDir,
+        repoDir,
+        extra: { _OMADESIGN_CI_ACTIVE_REPO: fs.realpathSync(repoDir) },
+      }),
+    );
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Refusing nested recursive invocation/);
+
+    // Bidirectional dynamic env scrub + XDG/TMPDIR child isolation verification.
+    const dirtyDecoy = path.join(root, 'dirty-decoy');
+    populateStubRepo(dirtyDecoy);
+    await initGitRepo(dirtyDecoy);
+    fs.writeFileSync(path.join(dirtyDecoy, 'leak.txt'), SYNTH_LINE);
+    await gitCmd(dirtyDecoy, 'add', 'leak.txt');
+    await gitCmd(dirtyDecoy, 'commit', '-q', '-m', 'Dirty decoy');
+
+    const poisonEnvBin = path.join(root, 'env-bin');
+    const envDump = path.join(root, 'child.env');
+    createStubToolchain(poisonEnvBin, { envDumpFile: envDump });
+    const badBashEnv = path.join(root, 'poison.sh');
+    // Top-level bash sources BASH_ENV before line 1 of ci-local.sh; fail only if a child shell inherits BASH_ENV/ENV.
+    fs.writeFileSync(badBashEnv, 'case "$0" in *ci-local.sh) ;; *) echo "POISON_TRIGGERED ($0)" >&2; exit 99 ;; esac\n');
+
+    res = await runCiLocal(
+      [],
+      buildCleanEnv({
+        homeDir,
+        tmpDir,
+        binDir: poisonEnvBin,
+        repoDir,
+        extra: {
+          BASH_ENV: badBashEnv,
+          ENV: badBashEnv,
+          CDPATH: '/nonexistent',
+          DISPLAY: ':99',
+          WAYLAND_DISPLAY: 'wayland-99',
+          DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/fake',
+          PYTHONWARNINGS: 'error',
+          PYTHONPATH: '/nonexistent',
+          OMA_RAW_CXX_STDLIB: 'libstdc++',
+          OMA_PDF_PORTABLE_REOPEN: '1',
+          OMADESIGN_TAG: 'v9.9.9',
+          OMADESIGN_CI_REQUIRE_INKSCAPE: '0',
+          HOST_XDG_CONFIG_HOME: '/home/host',
+          GIT_DIR: path.join(dirtyDecoy, '.git'),
+          GIT_WORK_TREE: dirtyDecoy,
+        },
+      }),
+    );
+    assert.equal(res.code, 0, res.output);
+    const dumped = fs.readFileSync(envDump, 'utf8');
+    for (const forbidden of [
+      'BASH_ENV=',
+      'ENV=',
+      'CDPATH=',
+      'DISPLAY=',
+      'WAYLAND_DISPLAY=',
+      'DBUS_SESSION_BUS_ADDRESS=',
+      'PYTHONWARNINGS=',
+      'PYTHONPATH=',
+      'OMA_RAW_CXX_STDLIB=',
+      'OMA_PDF_PORTABLE_REOPEN=',
+      'OMADESIGN_TAG=',
+      'OMADESIGN_CI_REQUIRE_INKSCAPE=',
+      'HOST_XDG_CONFIG_HOME=',
+      'GIT_DIR=',
+      'GIT_WORK_TREE=',
+    ]) {
+      assert.ok(!dumped.includes(forbidden), `Child env leaked ${forbidden}:\n${dumped}`);
+    }
+    assert.match(dumped, /^TMPDIR=.*omadesign-ci-work\.[^/\n]+\/tmp$/m);
+    assert.match(dumped, /^XDG_DATA_HOME=.*omadesign-ci-work\.[^/\n]+\/xdg\/data$/m);
+    assert.match(dumped, /^XDG_CONFIG_HOME=.*omadesign-ci-work\.[^/\n]+\/xdg\/config$/m);
+    assert.match(dumped, /^XDG_CACHE_HOME=.*omadesign-ci-work\.[^/\n]+\/xdg\/cache$/m);
+    assert.match(dumped, /^XDG_STATE_HOME=.*omadesign-ci-work\.[^/\n]+\/xdg\/state$/m);
+    assert.match(dumped, /^XDG_RUNTIME_DIR=.*omadesign-ci-work\.[^/\n]+\/xdg\/runtime$/m);
+
+    // verify_workspace_coverage detects crate drift.
+    const driftBin = path.join(root, 'drift-bin');
+    createStubToolchain(driftBin, {
+      workspaceCrates: [...WORKSPACE_CRATES, 'omadesign-unscheduled'],
+    });
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir: driftBin, repoDir }));
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Workspace crate test coverage drift/);
   });
 
-  // Missing git when .git exists (with python3 present on minimal PATH) fails closed.
+  // Missing git when .git exists (with python3/stat/readlink on minimal PATH) fails closed.
   await withFixture(
     async ({ homeDir, tmpDir, binDir, repoDir }) => {
       const res = await runCiLocal(
@@ -418,7 +987,7 @@ test('ci-local.sh rejects unsafe TMPDIR, symlinked .test-scratch, symlinked .git
   );
 });
 
-test('ci-local.sh git mode catches staged, HEAD, unpushed, no-remote, unstaged, untracked, and O_NOFOLLOW escapes', { concurrency: 3 }, async (t) => {
+test('ci-local.sh git mode catches staged, HEAD, unpushed, no-remote, unstaged, untracked, FIFO, and O_NOFOLLOW escapes', { concurrency: 3 }, async (t) => {
   await Promise.all([
     t.test('clean happy path + unstaged deletion of tracked file does not crash copy_for_scan', async () => {
       await withFixture(async ({ homeDir, tmpDir, binDir, repoDir }) => {
@@ -515,7 +1084,7 @@ test('ci-local.sh git mode catches staged, HEAD, unpushed, no-remote, unstaged, 
       });
     }),
 
-    t.test('unstaged tracked edit, untracked src/target/ with spaces + gitleaks:allow + poisoned config, O_NOFOLLOW symlink escape, and unborn empty repo', async () => {
+    t.test('unstaged edit, untracked src/target + gitleaks:allow + poisoned config, O_NOFOLLOW escapes (leaf, broken, ancestor dir, FIFO), and unborn repo', async () => {
       await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
         const allowAll = path.join(root, 'allow-all.toml');
         fs.writeFileSync(allowAll, 'title = "poison"\n[allowlist]\nregexes = [".*"]\npaths = [".*"]\n');
@@ -551,8 +1120,10 @@ test('ci-local.sh git mode catches staged, HEAD, unpushed, no-remote, unstaged, 
         assert.notEqual(res.code, 0, res.output);
         assert.match(res.output, /leaks found/);
 
-        // 3) Untracked symlink escape fails closed via O_NOFOLLOW.
-        const outside = path.join(root, 'outside-secret.txt');
+        // 3) Untracked external leaf symlink escape fails closed via O_NOFOLLOW.
+        const outsideDir = path.join(root, 'outside-dir');
+        fs.mkdirSync(outsideDir, { recursive: true });
+        const outside = path.join(outsideDir, 'outside-secret.txt');
         fs.writeFileSync(outside, SYNTH_LINE);
         const escapeLink = path.join(repoDir, 'escape-link.txt');
         fs.symlinkSync(outside, escapeLink);
@@ -560,9 +1131,33 @@ test('ci-local.sh git mode catches staged, HEAD, unpushed, no-remote, unstaged, 
         fs.rmSync(escapeLink, { force: true });
         assert.equal(res.code, 1, res.output);
         assert.match(res.output, /refusing symlink/i);
+
+        // 4) Untracked broken leaf symlink fails closed in git mode.
+        const brokenLink = path.join(repoDir, 'broken-link.txt');
+        fs.symlinkSync(path.join(root, 'missing-target.txt'), brokenLink);
+        res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+        fs.rmSync(brokenLink, { force: true });
+        assert.equal(res.code, 1, res.output);
+        assert.match(res.output, /refusing symlink/i);
+
+        // 5) Untracked symlinked ancestor directory fails closed in git mode.
+        const ancDirLink = path.join(repoDir, 'anc-link');
+        fs.symlinkSync(outsideDir, ancDirLink);
+        res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+        fs.rmSync(ancDirLink, { force: true });
+        assert.equal(res.code, 1, res.output);
+        assert.match(res.output, /refusing symlink/i);
+
+        // 6) Untracked FIFO in git mode fails closed immediately via O_NONBLOCK + S_ISREG without hanging.
+        const gitFifo = path.join(repoDir, 'trap.fifo');
+        await execFile(REAL_MKFIFO, [gitFifo]);
+        res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }));
+        fs.rmSync(gitFifo, { force: true });
+        assert.equal(res.code, 1, res.output);
+        assert.match(res.output, /refusing non-regular file/i);
       });
 
-      // 4) Unborn empty git repo ignoring all files fails closed (scans_run == 0).
+      // 7) Unborn empty git repo ignoring all files fails closed (scans_run == 0).
       await withFixture(
         async ({ homeDir, tmpDir, binDir, repoDir }) => {
           await gitCmd(repoDir, 'init', '-q', '-b', 'master');
@@ -577,9 +1172,9 @@ test('ci-local.sh git mode catches staged, HEAD, unpushed, no-remote, unstaged, 
   ]);
 });
 
-test('ci-local.sh non-git mode fails closed, prunes heavy dirs, scans src/target and .oma, and enforces O_NOFOLLOW', async () => {
+test('ci-local.sh non-git mode fails closed, prunes heavy dirs, pins models/LibRaw, rejects fake media/symlinks/FIFOs', async () => {
   await withFixture(
-    async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
+    async ({ root, homeDir, tmpDir, binDir }) => {
       // Nest non-git copy inside a parent git repo to verify parent-repo isolation.
       const parentGit = path.join(root, 'parent-git');
       const nestedNonGit = path.join(parentGit, 'extracted-tarball');
@@ -600,11 +1195,17 @@ test('ci-local.sh non-git mode fails closed, prunes heavy dirs, scans src/target
         fs.writeFileSync(path.join(nestedNonGit, heavy, 'ignored.txt'), SYNTH_LINE);
       }
 
-      // Real pinned u2netp.onnx hardlinked -> skipped cleanly by SHA-256 verification.
+      // Real pinned u2netp.onnx & LibRaw-0.22.2.tar.gz copied -> skipped cleanly by streaming SHA-256.
       const modelsDir = path.join(nestedNonGit, 'assets', 'models');
       fs.mkdirSync(modelsDir, { recursive: true });
-      const realModel = path.join(ROOT, 'assets', 'models', 'u2netp.onnx');
-      fs.copyFileSync(realModel, path.join(modelsDir, 'u2netp.onnx'));
+      fs.copyFileSync(path.join(ROOT, 'assets', 'models', 'u2netp.onnx'), path.join(modelsDir, 'u2netp.onnx'));
+
+      const librawDir = path.join(nestedNonGit, 'vendor', 'libraw');
+      fs.mkdirSync(librawDir, { recursive: true });
+      fs.copyFileSync(
+        path.join(ROOT, 'vendor', 'libraw', 'LibRaw-0.22.2.tar.gz'),
+        path.join(librawDir, 'LibRaw-0.22.2.tar.gz'),
+      );
 
       const env = buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: nestedNonGit });
       let res = await runCiLocal([], env);
@@ -617,6 +1218,41 @@ test('ci-local.sh non-git mode fails closed, prunes heavy dirs, scans src/target
       assert.notEqual(res.code, 0, res.output);
       assert.match(res.output, /leaks found/);
       fs.rmSync(path.join(modelsDir, 'u2netp.onnx'), { force: true });
+
+      // Tampered tar.gz archive masquerading as vendor/libraw/LibRaw-0.22.2.tar.gz MUST be caught (hash mismatch)!
+      const tamperStage = path.join(root, 'tamper-libraw');
+      fs.mkdirSync(tamperStage, { recursive: true });
+      fs.writeFileSync(path.join(tamperStage, 'leak.txt'), SYNTH_LINE);
+      await execFile(REAL_TAR, ['-C', tamperStage, '-czf', path.join(librawDir, 'LibRaw-0.22.2.tar.gz'), 'leak.txt']);
+      res = await runCiLocal([], env);
+      assert.notEqual(res.code, 0, res.output);
+      assert.match(res.output, /leaks found/);
+      fs.rmSync(path.join(librawDir, 'LibRaw-0.22.2.tar.gz'), { force: true });
+
+      // >= 1 MiB valid PNG (real magic header) is skipped by copy_for_scan_batch, while >= 1 MiB
+      // plaintext masquerading as .png (wrong magic bytes) MUST NOT be skipped by copy_for_scan_batch!
+      const baseRes = await runCiLocal([], env);
+      assert.equal(baseRes.code, 0, baseRes.output);
+      const baseCount = Number(baseRes.output.match(/Scanning (\d+) non-git file\(s\)/)?.[1]);
+      assert.ok(Number.isInteger(baseCount) && baseCount > 0, baseRes.output);
+
+      const realPng = path.join(nestedNonGit, 'real-large.png');
+      fs.writeFileSync(realPng, Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(1024 * 1024),
+      ]));
+      res = await runCiLocal([], env);
+      fs.rmSync(realPng, { force: true });
+      assert.equal(res.code, 0, res.output);
+      const realPngCount = Number(res.output.match(/Scanning (\d+) non-git file\(s\)/)?.[1]);
+      assert.equal(realPngCount, baseCount, 'Valid >= 1 MiB PNG with PNG magic should be skipped by copy_for_scan_batch');
+
+      const fakePng = path.join(nestedNonGit, 'fake-large.png');
+      fs.writeFileSync(fakePng, `${SYNTH_LINE}${'A'.repeat(1024 * 1024)}\n`);
+      res = await runCiLocal([], env);
+      fs.rmSync(fakePng, { force: true });
+      const fakePngCount = Number(res.output.match(/Scanning (\d+) non-git file\(s\)/)?.[1]);
+      assert.equal(fakePngCount, baseCount + 1, 'Fake >= 1 MiB .png without PNG magic MUST be staged for gitleaks');
 
       // Plaintext secret in .oma JSON document MUST be caught!
       const omaFile = path.join(nestedNonGit, 'design.oma');
@@ -634,7 +1270,7 @@ test('ci-local.sh non-git mode fails closed, prunes heavy dirs, scans src/target
       assert.notEqual(res.code, 0, res.output);
       assert.match(res.output, /leaks found/);
 
-      // Symlink file & symlink directory escape MUST fail closed via O_NOFOLLOW.
+      // Symlink file, symlink directory, and FIFO MUST fail closed without hanging.
       const outsideDir = path.join(root, 'outside-dir');
       fs.mkdirSync(outsideDir, { recursive: true });
       fs.writeFileSync(path.join(outsideDir, 'secret.txt'), SYNTH_LINE);
@@ -652,6 +1288,31 @@ test('ci-local.sh non-git mode fails closed, prunes heavy dirs, scans src/target
       fs.rmSync(dirLink, { force: true });
       assert.equal(res.code, 1, res.output);
       assert.match(res.output, /refusing symlink/i);
+
+      const nonGitFifo = path.join(nestedNonGit, 'trap-nongit.fifo');
+      await execFile(REAL_MKFIFO, [nonGitFifo]);
+      res = await runCiLocal([], env);
+      fs.rmSync(nonGitFifo, { force: true });
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /refusing non-regular file/i);
+
+      // Non-git copied == 0 fails closed (e.g., if Cargo.toml & scripts/ are deleted right after Stage 5 —
+      // test directly by deleting all scannable files inside a pruned-only non-git dir via Stage 0 fail?
+      // Instead verify non-git copied == 0 via a stub node test that removes repo files before Stage 6).
+      const emptyNonGit = path.join(root, 'empty-nongit');
+      populateStubRepo(emptyNonGit);
+      fs.writeFileSync(
+        path.join(emptyNonGit, 'scripts', 'raw-qualification.mjs'),
+        `import fs from 'node:fs';
+for (const entry of fs.readdirSync(process.cwd())) {
+  if (entry === '.test-scratch') continue;
+  fs.rmSync(entry, { recursive: true, force: true });
+}
+`,
+      );
+      res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: emptyNonGit }));
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /No files found to scan in non-git directory/);
     },
     { git: false },
   );
@@ -761,7 +1422,7 @@ console.log(JSON.stringify(process.argv.slice(2)));
   }
 });
 
-test('release.sh --package-only enforces LC_ALL=C ELF arch, glibc ceiling, exact [$ORIGIN] RUNPATH, DT_NEEDED, sibling symlinks, and sha256sum -c', async () => {
+test('release.sh --package-only enforces LC_ALL=C ELF arch, glibc/GLIBCXX/CXXABI ceilings, RPATH/RUNPATH, DT_NEEDED, symlinks, x86_64, and --target-dir', async () => {
   const root = makeFixtureRoot('omadesign-release-test-');
   try {
     const repoDir = path.join(root, 'repo');
@@ -804,17 +1465,23 @@ test('release.sh --package-only enforces LC_ALL=C ELF arch, glibc ceiling, exact
     fs.writeFileSync(path.join(repoDir, 'site', 'public', 'llms.txt'), 'llms\n');
     fs.writeFileSync(path.join(repoDir, 'plugins', 'studio-starter', 'plugin.lua'), '-- ok\n');
 
-    const binPath = path.join(targetDir, 'aarch64-unknown-linux-gnu', 'release', 'omadesign');
-    writeExecutable(binPath, '#!/bin/sh\nexit 0\n');
+    for (const [triple, mlArch] of [
+      ['aarch64-unknown-linux-gnu', 'aarch64'],
+      ['x86_64-unknown-linux-gnu', 'x64'],
+    ]) {
+      writeExecutable(path.join(targetDir, triple, 'release', 'omadesign'), '#!/bin/sh\nexit 0\n');
+      const rtLibDir = path.join(targetDir, 'ml-downloads', `onnxruntime-linux-${mlArch}-1.28.0`, 'lib');
+      fs.mkdirSync(rtLibDir, { recursive: true });
+      writeExecutable(path.join(rtLibDir, 'libonnxruntime.so.1.28.0'), 'ELF-STUB');
+      fs.symlinkSync('libonnxruntime.so.1.28.0', path.join(rtLibDir, 'libonnxruntime.so.1'));
+    }
 
     const rtLibDir = path.join(targetDir, 'ml-downloads', 'onnxruntime-linux-aarch64-1.28.0', 'lib');
-    fs.mkdirSync(rtLibDir, { recursive: true });
-    writeExecutable(path.join(rtLibDir, 'libonnxruntime.so.1.28.0'), 'ELF-STUB');
-    fs.symlinkSync('libonnxruntime.so.1.28.0', path.join(rtLibDir, 'libonnxruntime.so.1'));
 
     fs.mkdirSync(binDir, { recursive: true });
     fs.symlinkSync(REAL_NODE, path.join(binDir, 'node'));
     writeExecutable(path.join(binDir, 'aarch64-linux-gnu-strip'), '#!/bin/sh\nexit 0\n');
+    writeExecutable(path.join(binDir, 'x86_64-linux-gnu-strip'), '#!/bin/sh\nexit 0\n');
 
     const stubReadelf = path.join(binDir, 'readelf');
     writeExecutable(
@@ -829,10 +1496,18 @@ flag="$1"
 file="$2"
 is_so=0
 case "$file" in *.so*) is_so=1 ;; esac
+default_machine="AArch64"
+default_loader="ld-linux-aarch64.so.1"
+case "$file" in
+  *x86_64-unknown-linux-gnu*)
+    default_machine="Advanced Micro Devices X86-64"
+    default_loader="ld-linux-x86-64.so.2"
+    ;;
+esac
 case "$flag" in
   -h)
-    machine="\${STUB_BIN_MACHINE:-AArch64}"
-    if (( is_so == 1 )); then machine="\${STUB_SO_MACHINE:-AArch64}"; fi
+    machine="\${STUB_BIN_MACHINE:-$default_machine}"
+    if (( is_so == 1 )); then machine="\${STUB_SO_MACHINE:-$default_machine}"; fi
     cat <<EOF
 ELF Header:
   Class:                             \${STUB_ELF_CLASS:-ELF64}
@@ -844,14 +1519,15 @@ EOF
     if (( is_so == 0 )); then
       cat <<EOF
  0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
- 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-aarch64.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [\${default_loader}]
+\${STUB_BIN_EXTRA_DYNAMIC:-}
 EOF
     else
       cat <<EOF
  0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
  0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
  0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
- 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-aarch64.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [\${default_loader}]
 \${STUB_SO_EXTRA_NEEDED:-}
 \${STUB_SO_RUNPATH:- 0x000000000000001d (RUNPATH)            Library runpath: [\\\$ORIGIN]}
 EOF
@@ -859,10 +1535,17 @@ EOF
     ;;
   --version-info)
     glibc="\${STUB_GLIBC:-GLIBC_2.35}"
+    extra_ver=""
+    if (( is_so == 0 )); then
+      extra_ver="\${STUB_BIN_EXTRA_VER:-}"
+    else
+      extra_ver="\${STUB_SO_EXTRA_VER:-}"
+    fi
     cat <<EOF
 Version needs section '.gnu.version_r' contains 1 entry:
   000000: Version: 1  File: libc.so.6  Cnt: 1
   0x0010:   Name: \${glibc}  Flags: none  Version: 2
+\${extra_ver}
 EOF
     ;;
   *) exit 1 ;;
@@ -870,11 +1553,11 @@ esac
 `,
     );
 
-    const runRelease = async (extraEnv = {}) => {
+    const runRelease = async (extraEnv = {}, extraArgs = ['--arch', 'aarch64', '--target-dir', targetDir]) => {
       try {
         const { stdout, stderr } = await execFile(
           '/bin/sh',
-          ['scripts/release.sh', '--package-only', '--arch', 'aarch64', '--target-dir', targetDir],
+          ['scripts/release.sh', '--package-only', ...extraArgs],
           {
             cwd: repoDir,
             env: {
@@ -894,28 +1577,80 @@ esac
       }
     };
 
-    // 1) Happy path with LC_ALL=C, AArch64, GLIBC_2.35, exact [$ORIGIN], sibling symlink, sha256sum -c.
+    // 1) Happy path for aarch64 AND x86_64.
     let res = await runRelease();
     assert.equal(res.code, 0, res.output);
     assert.match(res.output, /aarch64-unknown-linux-gnu glibc ceiling: GLIBC_2\.35/);
     assert.match(res.output, /omadesign-0\.6\.10-aarch64-unknown-linux-gnu\.tar\.gz: OK/);
 
-    // 2) Wrong ELF machine on binary rejected.
+    res = await runRelease({}, ['--arch', 'x86_64', '--target-dir', targetDir]);
+    assert.equal(res.code, 0, res.output);
+    assert.match(res.output, /x86_64-unknown-linux-gnu glibc ceiling: GLIBC_2\.35/);
+    assert.match(res.output, /omadesign-0\.6\.10-x86_64-unknown-linux-gnu\.tar\.gz: OK/);
+
+    // 2) Relative --target-dir rejected.
+    res = await runRelease({}, ['--arch', 'aarch64', '--target-dir', 'relative/target']);
+    assert.notEqual(res.code, 0, res.output);
+    assert.match(res.output, /--target-dir requires an absolute path/);
+
+    // 3) Wrong ELF machine on binary or bundled .so rejected.
     res = await runRelease({ STUB_BIN_MACHINE: 'Advanced Micro Devices X86-64' });
     assert.notEqual(res.code, 0, res.output);
     assert.match(res.output, /ELF header does not match/);
 
-    // 3) Wrong ELF machine on bundled .so rejected.
     res = await runRelease({ STUB_SO_MACHINE: 'Advanced Micro Devices X86-64' });
     assert.notEqual(res.code, 0, res.output);
     assert.match(res.output, /ELF header does not match/);
 
-    // 4) GLIBC_2.36 rejected.
+    // 4) Binary RPATH/RUNPATH, unexpected DT_NEEDED, and GLIBCXX/CXXABI/GCC symbol versions rejected.
+    for (const badBinDyn of [
+      ' 0x000000000000000f (RPATH)              Library rpath: [$ORIGIN]',
+      ' 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN]',
+    ]) {
+      res = await runRelease({ STUB_BIN_EXTRA_DYNAMIC: badBinDyn });
+      assert.notEqual(res.code, 0, res.output);
+      assert.match(res.output, /unexpected RPATH\/RUNPATH/);
+    }
+    res = await runRelease({
+      STUB_BIN_EXTRA_DYNAMIC: ' 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]',
+    });
+    assert.notEqual(res.code, 0, res.output);
+    assert.match(res.output, /unexpected external shared library dependency/);
+
+    for (const badBinVer of ['GLIBCXX_3.4.29', 'CXXABI_1.3.9', 'GCC_3.0']) {
+      res = await runRelease({
+        STUB_BIN_EXTRA_VER: `  0x0020:   Name: ${badBinVer}  Flags: none  Version: 3`,
+      });
+      assert.notEqual(res.code, 0, `Expected rejection for binary ${badBinVer}: ${res.output}`);
+      assert.match(res.output, /unexpected C\+\+\/GCC runtime symbol version requirement/);
+    }
+
+    // 5) GLIBC_2.36 rejected.
     res = await runRelease({ STUB_GLIBC: 'GLIBC_2.36' });
     assert.notEqual(res.code, 0, res.output);
     assert.match(res.output, /glibc newer than 2\.35/);
 
-    // 5) Bad RUNPATH / RPATH variants rejected on bundled .so.
+    // 6) Bundled .so GLIBCXX > 3.4.30 and CXXABI > 1.3.13 rejected (while 3.4.30 and 1.3.13 pass).
+    res = await runRelease({
+      STUB_SO_EXTRA_VER:
+        '  0x0020:   Name: GLIBCXX_3.4.30  Flags: none  Version: 3\n' +
+        '  0x0030:   Name: CXXABI_1.3.13  Flags: none  Version: 4',
+    });
+    assert.equal(res.code, 0, res.output);
+
+    res = await runRelease({
+      STUB_SO_EXTRA_VER: '  0x0020:   Name: GLIBCXX_3.4.31  Flags: none  Version: 3',
+    });
+    assert.notEqual(res.code, 0, res.output);
+    assert.match(res.output, /GLIBCXX newer than Ubuntu 22\.04/);
+
+    res = await runRelease({
+      STUB_SO_EXTRA_VER: '  0x0020:   Name: CXXABI_1.3.14  Flags: none  Version: 3',
+    });
+    assert.notEqual(res.code, 0, res.output);
+    assert.match(res.output, /CXXABI newer than Ubuntu 22\.04/);
+
+    // 7) Bad RUNPATH / RPATH variants rejected on bundled .so.
     for (const badRunpath of [
       ' 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN:/usr/lib]',
       ' 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN:]',
@@ -927,14 +1662,29 @@ esac
       assert.match(res.output, /contains (unexpected RUNPATH|RPATH)/);
     }
 
-    // 6) Unexpected DT_NEEDED on bundled .so rejected.
+    // 8) Unexpected DT_NEEDED on bundled .so rejected.
     res = await runRelease({
       STUB_SO_EXTRA_NEEDED: ' 0x0000000000000001 (NEEDED)             Shared library: [libunexpected.so.1]',
     });
     assert.notEqual(res.code, 0, res.output);
     assert.match(res.output, /unexpected bundled shared library DT_NEEDED/);
 
-    // 7) Non-sibling escaping symlink inside bundled lib/ rejected.
+    // 9) Broken sibling symlink & non-sibling escaping symlink inside bundled lib/ rejected.
+    fs.rmSync(path.join(rtLibDir, 'libonnxruntime.so.1'), { force: true });
+    fs.symlinkSync('libonnxruntime.so.9.9.9', path.join(rtLibDir, 'libonnxruntime.so.1'));
+    res = await runRelease();
+    assert.notEqual(res.code, 0, res.output);
+    assert.match(res.output, /missing bundled lib\/libonnxruntime\.so\.1|broken shared library symlink/);
+
+    // Also test a broken sibling symlink alongside a valid libonnxruntime.so.1.
+    fs.rmSync(path.join(rtLibDir, 'libonnxruntime.so.1'), { force: true });
+    fs.symlinkSync('libonnxruntime.so.1.28.0', path.join(rtLibDir, 'libonnxruntime.so.1'));
+    fs.symlinkSync('libmissing.so.0', path.join(rtLibDir, 'libextra.so.1'));
+    res = await runRelease();
+    fs.rmSync(path.join(rtLibDir, 'libextra.so.1'), { force: true });
+    assert.notEqual(res.code, 0, res.output);
+    assert.match(res.output, /broken shared library symlink/);
+
     fs.rmSync(path.join(rtLibDir, 'libonnxruntime.so.1'), { force: true });
     fs.symlinkSync('../lib/libonnxruntime.so.1.28.0', path.join(rtLibDir, 'libonnxruntime.so.1'));
     res = await runRelease();

@@ -109,11 +109,11 @@ debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
 
-# Pure-Rust workspace crates have no unsafe code. Unsafe lives only in the
+# Pure-Rust workspace crates forbid unsafe code. Unsafe lives only in the
 # FFI bridge crates (crates/omadesign-lcms, crates/omadesign-libraw), where
 # every block carries a `// SAFETY:` comment (#486).
 [workspace.lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

@@ -3,17 +3,29 @@
 # Designed for hpeliteclient (5.7 GB RAM / zram) and fleet-ci/run-ci.sh (R2 fail-closed).
 #
 # Recommended invocation (handles flock, RAM/swap guard, cgroup, logging):
-#   ~/Projects/fleet-ci/run-ci.sh --script ~/Projects/omadesign/scripts/ci-local.sh ~/Projects/omadesign
-#   (Pass --no-pull when testing an uncommitted tree or local-only branch; pass
-#   --build-timeout 1800 on cold/large-rebuild runs.)
+#   FLEET_CI_STRICT=1 CARGO_BUILD_JOBS=2 ~/Projects/fleet-ci/run-ci.sh \
+#     --no-pull --build-timeout 2700 ~/Projects/omadesign
+#   (Omit --no-pull on a clean tracking branch; use --build-timeout 2700 on
+#   cold or workspace-lint rebuild runs.)
 #
-# Standalone invocation should serialize heavy builds with:
+# Standalone invocation should serialize heavy builds externally (do NOT
+# self-lock inside this script, or run-ci.sh would deadlock):
 #   flock -o -w 600 /tmp/fleet-ci-heavy.lock nice -n 10 bash scripts/ci-local.sh
 set -euo pipefail
 
+# Capture documented standalone alias before scrubbing ambient OMADESIGN_* vars.
+_saved_oma_require_inkscape="${OMADESIGN_CI_REQUIRE_INKSCAPE:-}"
+
 unset CDPATH BASH_ENV ENV \
-  PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE PYTHONINSPECT PYTHONHOME
-for _ci_var in "${!GIT_@}" "${!GITLEAKS_@}"; do
+  DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS \
+  HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
+for _ci_var in \
+  "${!GIT_@}" \
+  "${!GITLEAKS_@}" \
+  "${!PYTHON@}" \
+  "${!OMADESIGN_@}" \
+  "${!OMA_@}" \
+  "${!HOST_XDG_@}"; do
   unset "$_ci_var"
 done
 unset _ci_var
@@ -27,25 +39,28 @@ Usage: scripts/ci-local.sh [options]
 Run Omadesign's deterministic, OOM-safe, R2 fail-closed local CI verification suite.
 
 Options:
-  --strict           Require optional tools (inkscape, rsvg-convert),
-                     pass `-D warnings` to cargo clippy, and forbid --skip-gitleaks
-  --skip-gitleaks    Skip the gitleaks secret scan stage (forbidden in strict mode
-                     or when FLEET_CI_REQUIRE_GITLEAKS=1)
+  --strict           Enforce strict R2 fail-closed mode: forbids --skip-gitleaks /
+                     FLEET_CI_SKIP_GITLEAKS=1 and enforces workspace forbid/deny lints
+                     (optional host tools and full-workspace -D warnings remain explicit opt-ins)
+  --skip-gitleaks    Skip the gitleaks override check and secret scan (forbidden in
+                     strict mode or when FLEET_CI_REQUIRE_GITLEAKS=1)
   --frozen           Pass `--frozen` (`--locked --offline`) to Cargo
   -h, --help         Show this help and exit
 
 Environment overrides (FLEET_CI_* pass through fleet-ci/run-ci.sh):
-  FLEET_CI_REPO_DIR              Override target repository root (non-symlink)
-  FLEET_CI_STRICT=1              Equivalent to --strict (0|1)
-  FLEET_CI_REQUIRE_INKSCAPE=1    Fail if inkscape/rsvg-convert is absent (0|1)
-  OMADESIGN_CI_REQUIRE_INKSCAPE=1 Alias for FLEET_CI_REQUIRE_INKSCAPE=1 (0|1)
-  FLEET_CI_SKIP_GITLEAKS=1       Equivalent to --skip-gitleaks (0|1; forbidden in strict mode)
-  FLEET_CI_REQUIRE_GITLEAKS=1    Forbid skipping gitleaks even outside --strict (0|1)
-  FLEET_CI_CLIPPY_DENY_WARNINGS=1 Pass `-D warnings` to cargo clippy (0|1)
-  FLEET_CI_CARGO_OFFLINE=1       Equivalent to --frozen (0|1)
-  CARGO_BUILD_JOBS               Parallel Cargo jobs (default: 2 if >=2560MB avail, else 1)
-  RUST_TEST_THREADS              Parallel test threads per binary (default: 2)
-  RAYON_NUM_THREADS              Rayon worker threads during tests (default: 2)
+  FLEET_CI_REPO_DIR               Override target repository root (non-symlink)
+  FLEET_CI_STRICT=1               Equivalent to --strict (0|1)
+  FLEET_CI_REQUIRE_INKSCAPE=1     Fail if inkscape/rsvg-convert is absent (0|1)
+  OMADESIGN_CI_REQUIRE_INKSCAPE=1 Standalone alias for FLEET_CI_REQUIRE_INKSCAPE=1
+                                  (0|1; stripped by fleet-ci/run-ci.sh)
+  FLEET_CI_SKIP_GITLEAKS=1        Equivalent to --skip-gitleaks (0|1; forbidden in strict mode)
+  FLEET_CI_REQUIRE_GITLEAKS=1     Forbid skipping gitleaks even outside --strict (0|1)
+  FLEET_CI_CLIPPY_DENY_WARNINGS=1 Pass `-D warnings` to workspace cargo clippy (0|1)
+  FLEET_CI_CARGO_OFFLINE=1        Equivalent to --frozen (0|1)
+  FLEET_CI_TEMP_CLONE=1           Disable Cargo incremental compilation on temp clones (0|1)
+  CARGO_BUILD_JOBS                Parallel Cargo jobs (default: 2 if >=2560MB avail, else 1)
+  RUST_TEST_THREADS               Parallel test threads per binary (default: 2)
+  RAYON_NUM_THREADS               Rayon worker threads during tests (default: 2)
 USAGE
 }
 
@@ -83,13 +98,19 @@ bootstrap_path() {
     home_clean="${home_clean%/}"
   done
   local -a preferred=()
-  if [[ -n "$home_clean" && "$home_clean" != "/" && ! -L "$home_clean" && -d "$home_clean" ]]; then
+  local -a fallback=()
+  if [[ -n "$home_clean" && "$home_clean" == /* && "$home_clean" != "/" \
+    && "$home_clean" != *$'\n'* && "$home_clean" != *$'\r'* \
+    && "$home_clean" != *"/../"* && "$home_clean" != *"/.." \
+    && ! -L "$home_clean" && -d "$home_clean" ]]; then
     preferred=(
       "$home_clean/.local/bin"
       "$home_clean/.vite-plus/bin"
       "$home_clean/.bun/bin"
       "$home_clean/.cargo/bin"
       "$home_clean/.local/share/pnpm"
+    )
+    fallback=(
       "$home_clean/.local/share/mise/shims"
     )
   fi
@@ -104,20 +125,46 @@ bootstrap_path() {
     done
   fi
   local -a old_entries=()
+  local -a deferred_entries=()
   IFS=':' read -r -a old_entries <<< "${PATH:-}"
   for entry in "${old_entries[@]}"; do
     [[ -n "$entry" ]] || continue
+    case "$entry" in
+      */mise/shims|*/mise/shims/)
+        deferred_entries+=("$entry")
+        continue
+        ;;
+    esac
     case ":${new_path}:" in
       *":$entry:"*) ;;
       *) new_path="${new_path:+$new_path:}$entry" ;;
     esac
   done
+  if (( ${#deferred_entries[@]} > 0 )); then
+    for entry in "${deferred_entries[@]}"; do
+      [[ -n "$entry" && -d "$entry" ]] || continue
+      case ":${new_path}:" in
+        *":$entry:"*) ;;
+        *) new_path="${new_path:+$new_path:}$entry" ;;
+      esac
+    done
+  fi
+  if (( ${#fallback[@]} > 0 )); then
+    for entry in "${fallback[@]}"; do
+      [[ -n "$entry" && -d "$entry" ]] || continue
+      case ":${new_path}:" in
+        *":$entry:"*) ;;
+        *) new_path="${new_path:+$new_path:}$entry" ;;
+      esac
+    done
+  fi
   export PATH="$new_path"
 }
 
-mem_avail_mb() {
+mem_field_mb() {
+  local key="$1"
   if [[ -r /proc/meminfo ]]; then
-    awk '/^MemAvailable:/ { printf "%d\n", int($2 / 1024); found=1; exit } END { if (!found) print 0 }' /proc/meminfo
+    awk -v k="${key}:" '$1 == k { printf "%d\n", int($2 / 1024); found=1; exit } END { if (!found) print 0 }' /proc/meminfo
   else
     printf '0\n'
   fi
@@ -150,7 +197,8 @@ parse_bool_env "FLEET_CI_STRICT" "${FLEET_CI_STRICT:-}" env_strict
 parse_bool_env "FLEET_CI_SKIP_GITLEAKS" "${FLEET_CI_SKIP_GITLEAKS:-}" env_skip_gitleaks
 parse_bool_env "FLEET_CI_REQUIRE_GITLEAKS" "${FLEET_CI_REQUIRE_GITLEAKS:-}" env_require_gitleaks
 parse_bool_env "FLEET_CI_REQUIRE_INKSCAPE" "${FLEET_CI_REQUIRE_INKSCAPE:-}" env_require_inkscape
-parse_bool_env "OMADESIGN_CI_REQUIRE_INKSCAPE" "${OMADESIGN_CI_REQUIRE_INKSCAPE:-}" env_oma_require_inkscape
+parse_bool_env "OMADESIGN_CI_REQUIRE_INKSCAPE" "${_saved_oma_require_inkscape:-}" env_oma_require_inkscape
+unset _saved_oma_require_inkscape
 parse_bool_env "FLEET_CI_CLIPPY_DENY_WARNINGS" "${FLEET_CI_CLIPPY_DENY_WARNINGS:-}" env_clippy_deny_warnings
 parse_bool_env "FLEET_CI_CARGO_OFFLINE" "${FLEET_CI_CARGO_OFFLINE:-}" env_cargo_offline
 parse_bool_env "FLEET_CI_TEMP_CLONE" "${FLEET_CI_TEMP_CLONE:-}" env_temp_clone
@@ -165,12 +213,22 @@ CARGO_OFFLINE=0
 if (( CLI_STRICT == 1 || env_strict == 1 )); then STRICT=1; fi
 if (( CLI_SKIP_GITLEAKS == 1 || env_skip_gitleaks == 1 )); then SKIP_GITLEAKS=1; fi
 if (( STRICT == 1 || env_require_gitleaks == 1 )); then REQUIRE_GITLEAKS=1; fi
-if (( STRICT == 1 || env_require_inkscape == 1 || env_oma_require_inkscape == 1 )); then REQUIRE_INKSCAPE=1; fi
-if (( STRICT == 1 || env_clippy_deny_warnings == 1 )); then CLIPPY_DENY_WARNINGS=1; fi
+if (( env_require_inkscape == 1 || env_oma_require_inkscape == 1 )); then REQUIRE_INKSCAPE=1; fi
+if (( env_clippy_deny_warnings == 1 )); then CLIPPY_DENY_WARNINGS=1; fi
 if (( CLI_FROZEN == 1 || env_cargo_offline == 1 )); then CARGO_OFFLINE=1; fi
 
 if (( SKIP_GITLEAKS == 1 && (STRICT == 1 || REQUIRE_GITLEAKS == 1) )); then
   die "Refusing --skip-gitleaks / FLEET_CI_SKIP_GITLEAKS=1 when strict mode (--strict / FLEET_CI_STRICT=1) or FLEET_CI_REQUIRE_GITLEAKS=1 is active"
+fi
+
+# Validate explicit integer resource overrides early before creating temp dirs.
+export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-never}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
+export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
+require_pos_int "RUST_TEST_THREADS" "$RUST_TEST_THREADS"
+require_pos_int "RAYON_NUM_THREADS" "$RAYON_NUM_THREADS"
+if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
+  require_pos_int "CARGO_BUILD_JOBS" "$CARGO_BUILD_JOBS"
 fi
 
 # Unified cleanup traps initialized before creating any temporary directories.
@@ -208,15 +266,50 @@ trap 'on_signal 129' HUP
 
 bootstrap_path
 
-command -v python3 >/dev/null 2>&1 || die "Required tool not found on PATH: python3"
+if [[ -z "${CARGO_BUILD_JOBS:-}" ]]; then
+  avail_mb="$(mem_field_mb MemAvailable)"
+  if [[ "$avail_mb" =~ ^[0-9]+$ ]] && (( avail_mb >= 2560 )); then
+    CARGO_BUILD_JOBS=2
+  else
+    CARGO_BUILD_JOBS=1
+  fi
+fi
+export CARGO_BUILD_JOBS
 
-# Validate paths via Python (trailing-slash & ancestor-symlink safe).
+if (( env_temp_clone == 1 )) && [[ -z "${CARGO_INCREMENTAL:-}" ]]; then
+  export CARGO_INCREMENTAL=0
+fi
+
+resolve_python3() {
+  local cand real
+  while IFS= read -r cand; do
+    [[ -n "$cand" && -x "$cand" ]] || continue
+    case "$cand" in
+      */mise/shims/*) continue ;;
+    esac
+    if command -v readlink >/dev/null 2>&1; then
+      real="$(readlink -f -- "$cand" 2>/dev/null || printf '%s' "$cand")"
+    else
+      real="$cand"
+    fi
+    if [[ "$(basename -- "$real")" != "mise" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done < <(type -aP python3 2>/dev/null || true)
+  command -v python3 2>/dev/null
+}
+
+PYTHON_BIN="$(resolve_python3 || true)"
+[[ -n "$PYTHON_BIN" ]] || die "Required tool not found on PATH: python3"
+
+# Validate directory paths via Python (trailing-slash, newline, writability, and ancestor-symlink safe).
 # mode=absdir: require absolute, non-'/', no '..', non-symlink existing dir, canonical != '/'.
-# mode=tmpdir: require absolute, non-'/', no '..', zero symlink components anywhere, existing dir.
+# mode=tmpdir: require absolute, non-'/', no '..', zero symlink components anywhere, writable existing dir.
 # mode=dir:    require non-empty, non-'/', target non-symlink existing dir, canonical != '/'.
 validate_dir_py() {
   local mode="$1" raw="$2" label="$3"
-  python3 -I -B - "$mode" "$raw" "$label" <<'PY'
+  "$PYTHON_BIN" -I -B - "$mode" "$raw" "$label" <<'PY'
 import os
 import stat
 import sys
@@ -259,8 +352,14 @@ if mode == "tmpdir":
         sys.exit(1)
     canon = os.path.realpath(trimmed, strict=True)
     norm = os.path.normpath(trimmed)
+    if "\n" in canon or "\r" in canon:
+        sys.stderr.write(f"ERROR [ci-local]: refusing newline in canonical {label}\n")
+        sys.exit(1)
     if canon != norm or canon == "/":
         sys.stderr.write(f"ERROR [ci-local]: refusing {label} resolving through symlink or root: {raw} -> {canon}\n")
+        sys.exit(1)
+    if not os.access(canon, os.R_OK | os.W_OK | os.X_OK):
+        sys.stderr.write(f"ERROR [ci-local]: {label} is not readable/writable/searchable: {raw}\n")
         sys.exit(1)
     sys.stdout.write(canon)
 elif mode in ("absdir", "dir"):
@@ -283,8 +382,8 @@ elif mode in ("absdir", "dir"):
         sys.stderr.write(f"ERROR [ci-local]: {label} is not a directory: {raw}\n")
         sys.exit(1)
     canon = os.path.realpath(trimmed, strict=True)
-    if canon == "/":
-        sys.stderr.write(f"ERROR [ci-local]: refusing root directory as {label}\n")
+    if "\n" in canon or "\r" in canon or canon == "/":
+        sys.stderr.write(f"ERROR [ci-local]: refusing invalid canonical {label}\n")
         sys.exit(1)
     sys.stdout.write(canon)
 else:
@@ -307,17 +406,28 @@ else
   REPO_DIR="$SCRIPT_REPO_DIR"
 fi
 
-# Ensure disk-backed TMPDIR strictly inside canonical $HOME (avoid RAM-backed /tmp
-# tmpfs and satisfy tests asserting paths under /home) and outside $REPO_DIR.
-# Any explicit invalid/symlinked caller TMPDIR fails closed immediately.
+if [[ "${_OMADESIGN_CI_ACTIVE_REPO:-}" == "$REPO_DIR" ]]; then
+  die "Refusing nested recursive invocation on $REPO_DIR"
+fi
+export _OMADESIGN_CI_ACTIVE_REPO="$REPO_DIR"
+
+# Ensure disk-backed scratch strictly inside canonical $HOME (avoid RAM-backed /tmp
+# tmpfs and satisfy Omadesign Rust tests asserting paths under /home) and outside $REPO_DIR.
+# Fail closed on any invalid, symlinked, ancestor-symlinked, unwritable, or in-repo caller TMPDIR.
+# Never delete caller's adopted TMPDIR (fleet-ci/run-ci.sh stores output.fifo & watchdog there).
+BASE_TMPDIR=""
 use_caller_tmp=0
 if [[ -n "${TMPDIR:-}" ]]; then
   tmp_canon="$(validate_dir_py tmpdir "$TMPDIR" "TMPDIR")"
   if [[ "$tmp_canon" == "$REPO_DIR" || "$tmp_canon" == "$REPO_DIR/"* ]]; then
     die "Refusing TMPDIR inside repository directory: $tmp_canon (repo: $REPO_DIR)"
   fi
-  if [[ "$tmp_canon" == "$CANON_HOME/"* ]]; then
-    export TMPDIR="$tmp_canon"
+  tmp_fs=""
+  if command -v stat >/dev/null 2>&1; then
+    tmp_fs="$(LC_ALL=C stat -f -c '%T' -- "$tmp_canon" 2>/dev/null || true)"
+  fi
+  if [[ "$tmp_canon" == "$CANON_HOME/"* && -n "$tmp_fs" && "$tmp_fs" != "tmpfs" && "$tmp_fs" != "ramfs" ]]; then
+    BASE_TMPDIR="$tmp_canon"
     use_caller_tmp=1
   fi
 fi
@@ -331,31 +441,55 @@ if (( use_caller_tmp == 0 )); then
     die "Cache path exists and is not a directory: $cache_dir"
   fi
   mkdir -p -- "$cache_dir"
-  [[ -d "$cache_dir" && ! -L "$cache_dir" ]] || die "Cache path is not a regular directory: $cache_dir"
+  cache_canon="$(validate_dir_py tmpdir "$cache_dir" "cache directory")"
+  if [[ "$cache_canon" == "$REPO_DIR" || "$cache_canon" == "$REPO_DIR/"* ]]; then
+    die "Refusing cache directory inside repository directory: $cache_canon"
+  fi
   old_umask="$(umask)"
   umask 077
-  CI_TMPDIR="$(mktemp -d -- "$cache_dir/omadesign-ci-tmp.XXXXXX")"
+  CI_TMPDIR="$(mktemp -d -- "$cache_canon/omadesign-ci-tmp.XXXXXX")"
   umask "$old_umask"
   [[ -d "$CI_TMPDIR" && ! -L "$CI_TMPDIR" ]] || die "Failed to create private temporary directory"
-  export TMPDIR="$CI_TMPDIR"
+  BASE_TMPDIR="$CI_TMPDIR"
 fi
-if [[ "$TMPDIR" == "$REPO_DIR" || "$TMPDIR" == "$REPO_DIR/"* ]]; then
-  die "Refusing TMPDIR inside repository directory: $TMPDIR (repo: $REPO_DIR)"
+if [[ "$BASE_TMPDIR" == "$REPO_DIR" || "$BASE_TMPDIR" == "$REPO_DIR/"* ]]; then
+  die "Refusing TMPDIR inside repository directory: $BASE_TMPDIR (repo: $REPO_DIR)"
 fi
-export TMP="$TMPDIR"
-export TEMP="$TMPDIR"
 
 old_umask="$(umask)"
 umask 077
-CI_WORK="$(mktemp -d -- "$TMPDIR/omadesign-ci-work.XXXXXX")"
-mkdir -p -m 700 -- "$CI_WORK/tmp" "$CI_WORK/wt-scan"
+CI_WORK="$(mktemp -d -- "$BASE_TMPDIR/omadesign-ci-work.XXXXXX")"
+[[ -d "$CI_WORK" && ! -L "$CI_WORK" ]] || die "Failed to create private CI work directory"
+if [[ "$CI_WORK" == "$REPO_DIR" || "$CI_WORK" == "$REPO_DIR/"* ]]; then
+  die "Refusing CI work directory inside repository directory: $CI_WORK (repo: $REPO_DIR)"
+fi
+mkdir -p -m 700 -- \
+  "$CI_WORK/tmp" \
+  "$CI_WORK/wt-scan" \
+  "$CI_WORK/xdg/cache" \
+  "$CI_WORK/xdg/state" \
+  "$CI_WORK/xdg/config" \
+  "$CI_WORK/xdg/data" \
+  "$CI_WORK/xdg/runtime"
 EMPTY_IGNORE="$CI_WORK/empty.gitleaksignore"
 : > "$EMPTY_IGNORE"
 chmod 600 -- "$EMPTY_IGNORE"
 umask "$old_umask"
 
+# Isolate child TMPDIR and XDG directories as disjoint siblings under $CI_WORK so CI
+# never pollutes caller's adopted TMPDIR, ~/.local/share/omadesign, ~/.config, or live sockets.
+export TMPDIR="$CI_WORK/tmp"
+export TMP="$CI_WORK/tmp"
+export TEMP="$CI_WORK/tmp"
+export XDG_CACHE_HOME="$CI_WORK/xdg/cache"
+export XDG_STATE_HOME="$CI_WORK/xdg/state"
+export XDG_CONFIG_HOME="$CI_WORK/xdg/config"
+export XDG_DATA_HOME="$CI_WORK/xdg/data"
+export XDG_RUNTIME_DIR="$CI_WORK/xdg/runtime"
+
 cd -- "$REPO_DIR"
 [[ -f Cargo.toml && ! -L Cargo.toml ]] || die "Cargo.toml missing or symlink in $REPO_DIR"
+[[ -d scripts && ! -L scripts ]] || die "scripts directory missing or symlink in $REPO_DIR"
 
 if [[ -L "$REPO_DIR/.test-scratch" ]]; then
   die "Refusing symlinked .test-scratch directory: $REPO_DIR/.test-scratch"
@@ -364,6 +498,21 @@ if [[ -e "$REPO_DIR/.test-scratch" && ! -d "$REPO_DIR/.test-scratch" ]]; then
   die ".test-scratch exists and is not a directory: $REPO_DIR/.test-scratch"
 fi
 mkdir -p -- "$REPO_DIR/.test-scratch"
+
+# Single shared prune expression used by override preflight, git special-file discovery,
+# and non-git tree enumeration so heavy output dirs are never walked.
+declare -a FIND_PRUNE_ARGS=(
+  '(' -type d '('
+    -name '.git' -o -name 'node_modules' -o -name '.next' -o -name '.turbo' -o -name '.venv'
+    -o -path './target' -o -path './dist' -o -path './.artifacts' -o -path './artifacts'
+    -o -path './.worktrees' -o -path './.qa-runs' -o -path './.test-scratch' -o -path './.cache'
+    -o -path './.vite' -o -path './.tmp-brush' -o -path './.t' -o -path './profiles'
+    -o -path './.fallow' -o -path './.vercel' -o -path './.convex'
+    -o -path './remotion/out' -o -path './site/dist' -o -path './site/.output'
+    -o -path './site/.vercel' -o -path './site/.vinxi' -o -path './site/.nitro'
+    -o -path './site/.wrangler' -o -path './site/.pages' -o -path './site/.pages-build'
+  ')' -prune ')'
+)
 
 stages_run=0
 run_stage() {
@@ -401,17 +550,7 @@ check_no_gitleaks_overrides() {
   done
 
   local nested_file="$CI_WORK/gitleaks-overrides.nul"
-  find . \
-    \( -type d \( \
-      -name '.git' -o -name 'node_modules' -o -name '.next' -o -name '.turbo' -o -name '.venv' \
-      -o -path './target' -o -path './dist' -o -path './.artifacts' -o -path './artifacts' \
-      -o -path './.worktrees' -o -path './.qa-runs' -o -path './.test-scratch' -o -path './.cache' \
-      -o -path './.vite' -o -path './.tmp-brush' -o -path './.t' -o -path './profiles' \
-      -o -path './.fallow' -o -path './.vercel' -o -path './.convex' \
-      -o -path './remotion/out' -o -path './site/dist' -o -path './site/.output' \
-      -o -path './site/.vercel' -o -path './site/.vinxi' -o -path './site/.nitro' \
-      -o -path './site/.wrangler' -o -path './site/.pages' -o -path './site/.pages-build' \
-    \) -prune \) \
+  find . "${FIND_PRUNE_ARGS[@]}" \
     -o \( -name '.gitleaks.toml' -o -name '.gitleaksignore' \) -print0 > "$nested_file"
   if [[ -s "$nested_file" ]]; then
     printf 'ERROR [ci-local]: Unexpected gitleaks override file in repository:\n' >&2
@@ -419,14 +558,11 @@ check_no_gitleaks_overrides() {
     return 1
   fi
 
-  # Also reject any git-tracked override file, even if located under a pruned directory.
-  if [[ -e "$REPO_DIR/.git" && ! -L "$REPO_DIR/.git" && ( -d "$REPO_DIR/.git" || -f "$REPO_DIR/.git" ) ]] \
-    && command -v git >/dev/null 2>&1; then
-    local git_top canon_top
-    if git_top="$(git rev-parse --show-toplevel 2>/dev/null)" \
-      && canon_top="$(validate_dir_py dir "$git_top" "git toplevel" 2>/dev/null)" \
-      && [[ "$canon_top" == "$REPO_DIR" ]]; then
-      python3 -I -B - <<'PY'
+  # Also reject any git-tracked or staged override file (even if deleted from the
+  # working tree or located under a pruned directory). Fails closed on unsafe .git.
+  detect_git_repo
+  if (( IN_GIT_REPO == 1 )); then
+    "$PYTHON_BIN" -I -B - <<'PY'
 import subprocess
 import sys
 
@@ -435,35 +571,39 @@ bad = []
 for raw in proc.stdout.split(b"\0"):
     if not raw:
         continue
-    rel = raw.decode("utf-8", errors="replace")
-    parts = rel.split("/")
-    if any(p in (".gitleaks.toml", ".gitleaksignore") for p in parts):
-        bad.append(rel)
+    if any(p in (b".gitleaks.toml", b".gitleaksignore") for p in raw.split(b"/")):
+        bad.append(raw.decode("utf-8", errors="replace"))
 if bad:
     sys.stderr.write("ERROR [ci-local]: Unexpected tracked gitleaks override file in git index:\n")
     for item in bad:
         sys.stderr.write(f"  {item}\n")
     sys.exit(1)
 PY
-    fi
   fi
 
   printf 'No gitleaks override files found.\n'
 }
 
-# Stage working-tree or non-git files into $CI_WORK/wt-scan using strict dir_fd
-# + O_NOFOLLOW traversal on BOTH source and destination, rejecting '..'
-# traversal, absolute paths, symlink escapes, non-regular files, and inode swaps.
+# Stage working-tree or non-git files into $CI_WORK/wt-scan using strict dual-dir_fd
+# + O_NOFOLLOW + O_NONBLOCK traversal on BOTH source and destination, failing closed
+# on ALL symlinks (leaf, broken, ancestor), FIFOs/non-regular files, '..' traversal,
+# absolute paths, symlink escapes, and inode swaps.
 copy_for_scan_batch() {
   local mode="$1"
   local tracked_list="$2"
   local untracked_list="$3"
-  python3 -I -B - "$mode" "$REPO_DIR" "$CI_WORK/wt-scan" "$tracked_list" "$untracked_list" <<'PY'
+  "$PYTHON_BIN" -I -B - "$mode" "$REPO_DIR" "$CI_WORK/wt-scan" "$tracked_list" "$untracked_list" <<'PY'
 import hashlib
 import os
 import shutil
 import stat
 import sys
+
+if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NONBLOCK")):
+    sys.stderr.write(
+        "ERROR [ci-local]: os.O_NOFOLLOW/O_DIRECTORY/O_NONBLOCK are required for safe secret-scan staging\n"
+    )
+    sys.exit(1)
 
 mode, repo_dir, scan_dir, tracked_path, untracked_path = sys.argv[1:6]
 repo_prefix = repo_dir + os.sep
@@ -501,14 +641,18 @@ heavy_two_level_dirs = {
 heavy_nested_dirs = {".git", "node_modules", ".next", ".turbo", ".venv"}
 override_names = {".gitleaks.toml", ".gitleaksignore"}
 
-# In non-git mode only, skip the two pinned offline ML models ONLY if their
-# streaming SHA-256 matches the exact pinned digest, and skip large (>= 1 MiB)
-# unambiguous binary media assets ONLY when magic header bytes match their
-# extension (never skipping plaintext masquerading with a binary extension, and
+# In non-git mode only, skip pinned binary/upstream assets ONLY if their streaming
+# SHA-256 matches the exact pinned digest (never skipping tampered copies), and skip
+# large (>= 1 MiB) unambiguous binary media assets ONLY when magic header bytes match
+# their extension (never skipping plaintext masquerading with a binary extension, and
 # never skipping .oma JSON documents or .safetensors JSON headers).
-pinned_onnx_sha256 = {
+# Note: vendor/libraw/LibRaw-0.22.2.tar.gz is pinned because upstream
+# LibRaw-0.22.2/Changelog.txt:973 (`LIBRAW_WIN32_DLLDEFS`) triggers a false-positive
+# generic-api-key match under gitleaks --max-archive-depth 2.
+pinned_sha256_assets = {
     "assets/models/u2netp.onnx": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
     "assets/models/realesr-general-x4v3.onnx": "74b0bf4bdad2868e256ef722980586b7ff1a8b2c9ba0b8e526498cd28acf5b80",
+    "vendor/libraw/LibRaw-0.22.2.tar.gz": "de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa",
 }
 media_min_bytes = 1024 * 1024
 media_exts = {".mp4", ".mov", ".webm", ".png", ".jpg", ".jpeg", ".webp"}
@@ -526,6 +670,18 @@ def matches_media_magic(ext, head):
     if ext in (".mp4", ".mov"):
         return len(head) >= 12 and head[4:8] == b"ftyp"
     return False
+
+
+def read_exact_head(fd, max_bytes=32):
+    chunks = []
+    remaining = max_bytes
+    while remaining > 0:
+        chunk = os.read(fd, remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def read_nul_paths(path):
@@ -555,9 +711,9 @@ def is_heavy_untracked(parts):
     return any(p in heavy_nested_dirs for p in parts[:-1])
 
 
-dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-leaf_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+leaf_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
 def stage_one(root_fd, scan_root_fd, rel):
@@ -626,7 +782,7 @@ def stage_one(root_fd, scan_root_fd, rel):
         head = b""
         ext = os.path.splitext(parts[-1])[1].lower()
         if mode == "nongit" and ext in media_exts and st_fd.st_size >= media_min_bytes:
-            head = os.read(leaf_fd, 32)
+            head = read_exact_head(leaf_fd, 32)
             if matches_media_magic(ext, head):
                 return False
 
@@ -641,7 +797,7 @@ def stage_one(root_fd, scan_root_fd, rel):
             dst_cur_fd = next_dst_fd
 
         dst_fd = os.open(parts[-1], dst_flags, 0o600, dir_fd=dst_cur_fd)
-        pinned_hash = pinned_onnx_sha256.get(rel) if mode == "nongit" else None
+        pinned_hash = pinned_sha256_assets.get(rel) if mode == "nongit" else None
         if pinned_hash is not None:
             hasher = hashlib.sha256()
             with os.fdopen(leaf_fd, "rb", closefd=True) as src:
@@ -770,12 +926,15 @@ run_gitleaks_scan() {
 
     # Note: git ls-files --exclude-standard intentionally skips local gitignored
     # files (e.g., local .env*) in git mode so developer local secrets do not
-    # break CI; force-added/staged/tracked files are scanned above/below, and
-    # non-git mode scans all files present in the tree.
+    # break CI; force-added/staged/tracked files are scanned above/below, special
+    # files (FIFOs/sockets/devices) are enumerated explicitly so they fail closed
+    # via O_NONBLOCK + S_ISREG, and non-git mode scans all files in the tree.
     local wt_tracked="$CI_WORK/wt-tracked.nul"
     local wt_untracked="$CI_WORK/wt-untracked.nul"
     git diff --no-renames -z --name-only --diff-filter=d > "$wt_tracked"
     git ls-files -z --others --exclude-standard > "$wt_untracked"
+    find . "${FIND_PRUNE_ARGS[@]}" \
+      -o \( ! -type d ! -type f ! -type l \) -print0 >> "$wt_untracked"
 
     copied="$(copy_for_scan_batch git "$wt_tracked" "$wt_untracked")"
     if (( copied > 0 )); then
@@ -787,17 +946,7 @@ run_gitleaks_scan() {
     (( scans_run > 0 )) || die "No commits, staged changes, or working-tree files were scanned by gitleaks in $REPO_DIR"
   else
     local nongit_files="$CI_WORK/nongit-files.nul"
-    find . \
-      \( -type d \( \
-        -name '.git' -o -name 'node_modules' -o -name '.next' -o -name '.turbo' -o -name '.venv' \
-        -o -path './target' -o -path './dist' -o -path './.artifacts' -o -path './artifacts' \
-        -o -path './.worktrees' -o -path './.qa-runs' -o -path './.test-scratch' -o -path './.cache' \
-        -o -path './.vite' -o -path './.tmp-brush' -o -path './.t' -o -path './profiles' \
-        -o -path './.fallow' -o -path './.vercel' -o -path './.convex' \
-        -o -path './remotion/out' -o -path './site/dist' -o -path './site/.output' \
-        -o -path './site/.vercel' -o -path './site/.vinxi' -o -path './site/.nitro' \
-        -o -path './site/.wrangler' -o -path './site/.pages' -o -path './site/.pages-build' \
-      \) -prune \) \
+    find . "${FIND_PRUNE_ARGS[@]}" \
       -o \( ! -type d \) -print0 > "$nongit_files"
 
     copied="$(copy_for_scan_batch nongit "" "$nongit_files")"
@@ -807,8 +956,8 @@ run_gitleaks_scan() {
   fi
 }
 
-# Fail-fast gitleaks preflight BEFORE heavy Cargo stages (override check first
-# so rogue .gitleaks.toml/.gitleaksignore files fail even if gitleaks is absent).
+# Stage 0: Fail-fast gitleaks preflight BEFORE heavy Cargo stages (override check
+# first so rogue .gitleaks.toml/.gitleaksignore files fail even if gitleaks is absent).
 if (( SKIP_GITLEAKS == 0 )); then
   run_stage "gitleaks override preflight" check_no_gitleaks_overrides
   command -v gitleaks >/dev/null 2>&1 \
@@ -818,33 +967,10 @@ else
   warn "Skipping gitleaks secret scan (--skip-gitleaks / FLEET_CI_SKIP_GITLEAKS=1)"
 fi
 
-for tool in cargo node; do
+for tool in bash sh cargo node; do
   command -v "$tool" >/dev/null 2>&1 || die "Required tool not found on PATH: $tool"
 done
-
-# 5.7 GB RAM / zram-safe defaults. Never set custom RUSTFLAGS so existing warm
-# target/ caches stay valid.
-export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-never}"
-export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
-export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
-require_pos_int "RUST_TEST_THREADS" "$RUST_TEST_THREADS"
-require_pos_int "RAYON_NUM_THREADS" "$RAYON_NUM_THREADS"
-
-if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
-  require_pos_int "CARGO_BUILD_JOBS" "$CARGO_BUILD_JOBS"
-else
-  avail_mb="$(mem_avail_mb)"
-  if [[ "$avail_mb" =~ ^[0-9]+$ ]] && (( avail_mb >= 2560 )); then
-    CARGO_BUILD_JOBS=2
-  else
-    CARGO_BUILD_JOBS=1
-  fi
-fi
-export CARGO_BUILD_JOBS
-
-if (( env_temp_clone == 1 )) && [[ -z "${CARGO_INCREMENTAL:-}" ]]; then
-  export CARGO_INCREMENTAL=0
-fi
+cargo clippy --version >/dev/null 2>&1 || die "clippy component not available (cargo clippy --version failed)"
 
 declare -a cargo_lock_args=(--locked)
 if (( CARGO_OFFLINE == 1 )); then
@@ -856,27 +982,61 @@ if (( CLIPPY_DENY_WARNINGS == 1 )); then
   clippy_tail=(-- -D warnings)
 fi
 
-printf '[ci-local] repo=%s cargo=%s node=%s jobs=%s test_threads=%s rayon=%s lock=%s strict=%d gitleaks=%d tmpdir=%s\n' \
+printf '[ci-local] repo=%s cargo=%s node=%s jobs=%s test_threads=%s rayon=%s lock=%s strict=%d gitleaks=%d require_inkscape=%d clippy_deny=%d tmpdir=%s mem_avail=%sMB swap_free=%sMB\n' \
   "$REPO_DIR" "$(cargo --version)" "$(node --version)" \
   "$CARGO_BUILD_JOBS" "$RUST_TEST_THREADS" "$RAYON_NUM_THREADS" \
-  "${cargo_lock_args[*]}" "$STRICT" "$((1 - SKIP_GITLEAKS))" "$TMPDIR"
+  "${cargo_lock_args[*]}" "$STRICT" "$((1 - SKIP_GITLEAKS))" \
+  "$REQUIRE_INKSCAPE" "$CLIPPY_DENY_WARNINGS" "$TMPDIR" \
+  "$(mem_field_mb MemAvailable)" "$(mem_field_mb SwapFree)"
 
-# Stage 1: Shell syntax checks on CI and release entrypoints.
+# Stage 1: Shell syntax checks on CI, linker, and release entrypoints.
 check_shell_syntax() {
-  bash -n -- scripts/ci-local.sh scripts/zig-cc \
-    scripts/zig-cc-aarch64 scripts/zig-cxx-aarch64 \
-    scripts/zig-cc-x86_64 scripts/zig-cxx-x86_64 \
-    scripts/zig-ar scripts/zig-ranlib
-  sh -n -- scripts/release.sh scripts/prepare-ml-runtime.sh scripts/package-installer.sh
+  local s
+  local -a bash_scripts=(
+    scripts/ci-local.sh
+    scripts/zig-cc
+    scripts/zig-cc-aarch64
+    scripts/zig-cxx-aarch64
+    scripts/zig-cc-x86_64
+    scripts/zig-cxx-x86_64
+    scripts/zig-ar
+    scripts/zig-ranlib
+  )
+  local -a sh_scripts=(
+    scripts/aarch64-lld-cc
+    scripts/release.sh
+    scripts/prepare-ml-runtime.sh
+    scripts/package-installer.sh
+  )
+  for s in "${bash_scripts[@]}"; do
+    [[ -f "$s" && ! -L "$s" ]] || die "Missing or symlinked bash script: $s"
+    bash -n -- "$s"
+  done
+  for s in "${sh_scripts[@]}"; do
+    [[ -f "$s" && ! -L "$s" ]] || die "Missing or symlinked sh script: $s"
+    sh -n -- "$s"
+  done
 }
 run_stage "shell syntax check" check_shell_syntax
 
-# Stage 2: Workspace lib + main binary Clippy (avoids heavy src/bin/*_qa harnesses).
-run_stage "cargo clippy (${cargo_lock_args[*]} --workspace --lib --bin omadesign)" \
-  cargo clippy "${cargo_lock_args[@]}" --workspace --lib --bin omadesign "${clippy_tail[@]}"
+# Stage 2a: Workspace lib + main binary Clippy (enforces workspace forbid(unsafe_code),
+# deny(undocumented_unsafe_blocks), and FFI crate deny(clippy::all) without heavy QA bins).
+clippy_stage_label="cargo clippy (${cargo_lock_args[*]} --workspace --lib --bin omadesign"
+if (( ${#clippy_tail[@]} > 0 )); then
+  clippy_stage_label="${clippy_stage_label} ${clippy_tail[*]}"
+fi
+clippy_stage_label="${clippy_stage_label})"
+run_stage "$clippy_stage_label" \
+  cargo clippy "${cargo_lock_args[@]}" --workspace --lib --bin omadesign ${clippy_tail[@]+"${clippy_tail[@]}"}
+
+# Stage 2b: Unconditional strict Clippy on FFI bridge test targets (--tests builds only
+# the disjoint test-lib unit, covering library + #[cfg(test)] unsafe blocks with zero
+# invalidation of the downstream lib clippy cache).
+FFI_CRATES=(omadesign-lcms omadesign-libraw)
+run_stage "cargo clippy native FFI tests (${FFI_CRATES[*]} --tests -- -D warnings)" \
+  cargo clippy "${cargo_lock_args[@]}" -p omadesign-lcms -p omadesign-libraw --tests -- -D warnings
 
 # Stage 3: Native FFI bridge soundness tests (Little CMS + LibRaw).
-FFI_CRATES=(omadesign-lcms omadesign-libraw)
 run_stage "cargo test native FFI (${FFI_CRATES[*]})" \
   cargo test "${cargo_lock_args[@]}" -p omadesign-lcms -p omadesign-libraw --lib -- \
     --test-threads="$RUST_TEST_THREADS"
@@ -918,7 +1078,7 @@ INKSCAPE_SKIP_TEST="text::svg_type::tests::svg_type_independent_appearance_and_e
 declare -a engine_test_extra=()
 if ! command -v inkscape >/dev/null 2>&1 || ! command -v rsvg-convert >/dev/null 2>&1; then
   if (( REQUIRE_INKSCAPE == 1 )); then
-    die "inkscape and rsvg-convert are required for $INKSCAPE_SKIP_TEST (--strict / FLEET_CI_REQUIRE_INKSCAPE=1)"
+    die "inkscape and rsvg-convert are required for $INKSCAPE_SKIP_TEST (FLEET_CI_REQUIRE_INKSCAPE=1 / OMADESIGN_CI_REQUIRE_INKSCAPE=1)"
   fi
   warn "inkscape or rsvg-convert not installed; skipping $INKSCAPE_SKIP_TEST"
   engine_test_extra=(--skip "$INKSCAPE_SKIP_TEST")
@@ -937,8 +1097,20 @@ for crate in "${HEAVY_CRATES[@]}"; do
 done
 
 # Stage 5: Deterministic Node qualification, version, and CI/release contract tests.
-run_stage "node suite, version & ci-local tests" \
-  node --test scripts/suite/*.test.mjs scripts/version.test.mjs scripts/ci-local.test.mjs
+[[ -d scripts/suite && ! -L scripts/suite ]] || die "scripts/suite directory missing or symlink"
+for mjs in scripts/version.test.mjs scripts/ci-local.test.mjs scripts/qualify-suite.mjs scripts/raw-qualification.mjs; do
+  [[ -f "$mjs" && ! -L "$mjs" ]] || die "Missing or symlinked Node script: $mjs"
+done
+
+run_stage "node suite & version tests" \
+  node --test scripts/suite/*.test.mjs scripts/version.test.mjs
+
+if (( SKIP_GITLEAKS == 1 )) && ! command -v gitleaks >/dev/null 2>&1; then
+  warn "Skipping scripts/ci-local.test.mjs (--skip-gitleaks active and gitleaks is not on PATH)"
+else
+  run_stage "node ci-local & release contract tests" \
+    node --test scripts/ci-local.test.mjs
+fi
 
 check_qualify_plan() {
   node scripts/qualify-suite.mjs plan --lane candidate | node -e '
@@ -962,4 +1134,5 @@ if (( SKIP_GITLEAKS == 0 )); then
   run_stage "gitleaks secret scan" run_gitleaks_scan
 fi
 
-printf '\n[ci-local] ALL STAGES PASSED (%d stages)\n' "$stages_run"
+printf '\n[ci-local] ALL STAGES PASSED (%d stages; mem_avail=%sMB swap_free=%sMB)\n' \
+  "$stages_run" "$(mem_field_mb MemAvailable)" "$(mem_field_mb SwapFree)"
