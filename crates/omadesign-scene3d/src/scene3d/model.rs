@@ -464,11 +464,11 @@ impl Node {
 pub fn trs(t: [f64; 3], q: [f64; 4], s: [f64; 3]) -> Mat4 {
     let r = quat_matrix(q);
     let mut m = r;
-    for i in 0..3 {
-        for j in 0..3 {
-            m.0[i][j] *= s[j];
+    for (row, &ti) in m.0[..3].iter_mut().zip(&t) {
+        for (cell, &sj) in row[..3].iter_mut().zip(&s) {
+            *cell *= sj;
         }
-        m.0[i][3] = t[i];
+        row[3] = ti;
     }
     m
 }
@@ -595,8 +595,9 @@ impl Channel {
         }
         let get = |k: usize, o: usize| -> [f64; 4] {
             let mut v = [0.0; 4];
-            for i in 0..w {
-                v[i] = self.values[k * stride + o + i] as f64;
+            let base = k * stride + o;
+            for (dst, &src) in v.iter_mut().zip(&self.values[base..base + w]) {
+                *dst = src as f64;
             }
             v
         };
@@ -958,9 +959,9 @@ pub fn vertex_matrix(inst: &Instance, p: &Primitive, k: usize) -> Mat4 {
             continue;
         };
         total += w;
-        for r in 0..4 {
-            for q in 0..4 {
-                m[r][q] += jm.0[r][q] * w;
+        for (mr, jr) in m.iter_mut().zip(&jm.0) {
+            for (mc, &jc) in mr.iter_mut().zip(jr) {
+                *mc += jc * w;
             }
         }
     }

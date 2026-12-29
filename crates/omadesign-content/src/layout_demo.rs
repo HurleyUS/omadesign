@@ -114,30 +114,29 @@ fn font(serif: bool) -> String {
         .map(String::from)
         .unwrap_or_default()
 }
-fn text(
-    doc: &mut Document,
-    parent: u64,
-    name: &str,
-    content: &str,
+#[derive(Clone, Copy)]
+struct TextStyle {
     px: f32,
     color: Rgba,
     serif: bool,
     width: Option<f32>,
-) -> u64 {
+}
+
+fn text(doc: &mut Document, parent: u64, name: &str, content: &str, style: TextStyle) -> u64 {
     let mut run = TypeRun {
-        origin: Pt::new(0., px),
+        origin: Pt::new(0., style.px),
         content: content.into(),
-        px,
-        leading: px * 1.18,
-        font: font(serif),
-        wrap_width: width,
+        px: style.px,
+        leading: style.px * 1.18,
+        font: font(style.serif),
+        wrap_width: style.width,
         ..Default::default()
     };
     run.contours = crate::text::shape(&run);
-    let mut shape = Shape::new(Geom::Text(run), solid(color));
+    let mut shape = Shape::new(Geom::Text(run), solid(style.color));
     shape.name = name.into();
     shape.layout.parent = Some(parent);
-    if width.is_some() {
+    if style.width.is_some() {
         shape.layout.width = Sizing::Fill;
         shape.layout.height = Sizing::Hug;
     }
@@ -152,17 +151,15 @@ fn rect(
     doc: &mut Document,
     parent: u64,
     name: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    origin: Pt,
+    size: Pt,
     color: Rgba,
     radius: f32,
 ) -> u64 {
     let mut shape = Shape::new(
         Geom::Rect {
-            origin: Pt::new(x, y),
-            size: Pt::new(w, h),
+            origin,
+            size,
             radius,
         },
         solid(color),
@@ -177,16 +174,14 @@ fn ellipse(
     doc: &mut Document,
     parent: u64,
     name: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    origin: Pt,
+    size: Pt,
     color: Rgba,
 ) -> u64 {
     let mut shape = Shape::new(
         Geom::Ellipse {
-            center: Pt::new(x + w * 0.5, y + h * 0.5),
-            radii: Pt::new(w * 0.5, h * 0.5),
+            center: Pt::new(origin.x + size.x * 0.5, origin.y + size.y * 0.5),
+            radii: Pt::new(size.x * 0.5, size.y * 0.5),
         },
         solid(color),
     );
@@ -228,22 +223,25 @@ fn artwork(doc: &mut Document, parent: u64) -> u64 {
         doc,
         id,
         "Floor",
-        0.,
-        354.,
-        536.,
-        166.,
+        Pt::new(0., 354.),
+        Pt::new(536., 166.),
         Rgba::rgb(201, 174, 146),
         0.,
     );
-    ellipse(doc, id, "Arched opening", 158., 74., 228., 258., INK);
+    ellipse(
+        doc,
+        id,
+        "Arched opening",
+        Pt::new(158., 74.),
+        Pt::new(228., 258.),
+        INK,
+    );
     rect(
         doc,
         id,
         "Window lower opening",
-        158.,
-        198.,
-        228.,
-        202.,
+        Pt::new(158., 198.),
+        Pt::new(228., 202.),
         INK,
         0.,
     );
@@ -251,20 +249,16 @@ fn artwork(doc: &mut Document, parent: u64) -> u64 {
         doc,
         id,
         "Late afternoon sun",
-        207.,
-        149.,
-        118.,
-        118.,
+        Pt::new(207., 149.),
+        Pt::new(118., 118.),
         ORANGE,
     );
     rect(
         doc,
         id,
         "Window sill",
-        143.,
-        369.,
-        258.,
-        20.,
+        Pt::new(143., 369.),
+        Pt::new(258., 20.),
         Rgba::rgb(243, 231, 209),
         0.,
     );
@@ -272,10 +266,8 @@ fn artwork(doc: &mut Document, parent: u64) -> u64 {
         doc,
         id,
         "Window mullion",
-        267.,
-        74.,
-        7.,
-        310.,
+        Pt::new(267., 74.),
+        Pt::new(7., 310.),
         Rgba::rgb(231, 215, 193),
         0.,
     );
@@ -296,27 +288,45 @@ fn artwork(doc: &mut Document, parent: u64) -> u64 {
     shadow.layout.constraint_x = Constraint::Scale;
     shadow.layout.constraint_y = Constraint::Scale;
     push(doc, shadow);
-    ellipse(doc, id, "Sculpture plinth top", 69., 344., 87., 24., PAPER);
-    rect(doc, id, "Sculpture plinth", 69., 356., 87., 92., PAPER, 0.);
-    ellipse(doc, id, "Sculpture plinth base", 69., 435., 87., 24., PAPER);
+    ellipse(
+        doc,
+        id,
+        "Sculpture plinth top",
+        Pt::new(69., 344.),
+        Pt::new(87., 24.),
+        PAPER,
+    );
+    rect(
+        doc,
+        id,
+        "Sculpture plinth",
+        Pt::new(69., 356.),
+        Pt::new(87., 92.),
+        PAPER,
+        0.,
+    );
+    ellipse(
+        doc,
+        id,
+        "Sculpture plinth base",
+        Pt::new(69., 435.),
+        Pt::new(87., 24.),
+        PAPER,
+    );
     ellipse(
         doc,
         id,
         "Sculpture lower sphere",
-        89.,
-        302.,
-        49.,
-        48.,
+        Pt::new(89., 302.),
+        Pt::new(49., 48.),
         ORANGE,
     );
     ellipse(
         doc,
         id,
         "Sculpture upper sphere",
-        99.,
-        268.,
-        29.,
-        35.,
+        Pt::new(99., 268.),
+        Pt::new(29., 35.),
         ORANGE,
     );
     let label = text(
@@ -324,10 +334,12 @@ fn artwork(doc: &mut Document, parent: u64) -> u64 {
         id,
         "Artwork edition",
         "FIELD NOTES     /     002",
-        11.,
-        INK,
-        false,
-        None,
+        TextStyle {
+            px: 11.,
+            color: INK,
+            serif: false,
+            width: None,
+        },
     );
     position(doc, label, 28., 28.);
     let mut caption = frame(
@@ -353,10 +365,12 @@ fn artwork(doc: &mut Document, parent: u64) -> u64 {
         cap,
         "Caption",
         "ROOM FOR POSSIBILITY",
-        10.,
-        INK,
-        false,
-        None,
+        TextStyle {
+            px: 10.,
+            color: INK,
+            serif: false,
+            width: None,
+        },
     );
     crate::layout::reflow(doc, 0, cap);
     id
@@ -415,20 +429,24 @@ pub fn build() -> Document {
         nav,
         "Wordmark",
         "fieldwork.",
-        30.,
-        INK,
-        true,
-        None,
+        TextStyle {
+            px: 30.,
+            color: INK,
+            serif: true,
+            width: None,
+        },
     );
     let contact = text(
         &mut doc,
         nav,
         "Contact navigation",
         "LET’S TALK  ↗",
-        12.,
-        INK,
-        false,
-        None,
+        TextStyle {
+            px: 12.,
+            color: INK,
+            serif: false,
+            width: None,
+        },
     );
     let mut hero = frame(
         "Hero / responsive wrap",
@@ -463,10 +481,12 @@ pub fn build() -> Document {
         copy,
         "Eyebrow",
         "A NEW WAY TO FEEL AT HOME",
-        11.,
-        ORANGE,
-        false,
-        None,
+        TextStyle {
+            px: 11.,
+            color: ORANGE,
+            serif: false,
+            width: None,
+        },
     );
     if let Geom::Text(run) = &mut doc.find_shape_mut(0, eyebrow).unwrap().geom {
         run.tracking = 1.8;
@@ -477,10 +497,12 @@ pub fn build() -> Document {
         copy,
         "Headline",
         "Make room\nfor possibility.",
-        72.,
-        INK,
-        true,
-        Some(550.),
+        TextStyle {
+            px: 72.,
+            color: INK,
+            serif: true,
+            width: Some(550.),
+        },
     );
     if let Geom::Text(run) = &mut doc.find_shape_mut(0, title).unwrap().geom {
         run.leading = 76.;
@@ -501,10 +523,12 @@ pub fn build() -> Document {
         copy,
         "Introduction",
         "Thoughtful places for curious people. We bring an independent spirit to the spaces where your next chapter begins.",
-        17.,
-        MUTE,
-        false,
-        Some(480.),
+        TextStyle {
+            px: 17.,
+            color: MUTE,
+            serif: false,
+            width: Some(480.),
+        },
     );
     let actions = push(
         &mut doc,
@@ -523,10 +547,12 @@ pub fn build() -> Document {
         copy,
         "Availability",
         "A small studio. A few good projects.\nNow welcoming collaborations for 2026.",
-        12.,
-        MUTE,
-        false,
-        Some(450.),
+        TextStyle {
+            px: 12.,
+            color: MUTE,
+            serif: false,
+            width: Some(450.),
+        },
     );
     artwork(&mut doc, hero);
     let mut principles = frame(
@@ -579,33 +605,47 @@ pub fn build() -> Document {
             card,
             "Principle number",
             number,
-            10.,
-            ORANGE,
-            false,
-            None,
+            TextStyle {
+                px: 10.,
+                color: ORANGE,
+                serif: false,
+                width: None,
+            },
         );
         text(
             &mut doc,
             card,
             "Principle title",
             title,
-            25.,
-            INK,
-            true,
-            Some(370.),
+            TextStyle {
+                px: 25.,
+                color: INK,
+                serif: true,
+                width: Some(370.),
+            },
         );
         text(
             &mut doc,
             card,
             "Principle description",
             description,
-            13.,
-            MUTE,
-            false,
-            Some(365.),
+            TextStyle {
+                px: 13.,
+                color: MUTE,
+                serif: false,
+                width: Some(365.),
+            },
         );
     }
-    let rule = rect(&mut doc, home, "Quiet divider", 0., 0., 1200., 1., LINE, 0.);
+    let rule = rect(
+        &mut doc,
+        home,
+        "Quiet divider",
+        Pt::ZERO,
+        Pt::new(1200., 1.),
+        LINE,
+        0.,
+    );
     flow(&mut doc, rule, Sizing::Fill, Sizing::Fixed);
     let footer = push(
         &mut doc,
@@ -639,20 +679,24 @@ pub fn build() -> Document {
         footer,
         "Copyright",
         "© FIELDWORK STUDIO",
-        10.,
-        MUTE,
-        false,
-        None,
+        TextStyle {
+            px: 10.,
+            color: MUTE,
+            serif: false,
+            width: None,
+        },
     );
     text(
         &mut doc,
         footer,
         "Location",
         "BROOKLYN, NY     /     EVERYWHERE ELSE",
-        10.,
-        MUTE,
-        false,
-        None,
+        TextStyle {
+            px: 10.,
+            color: MUTE,
+            serif: false,
+            width: None,
+        },
     );
 
     let detail = push(
@@ -698,10 +742,12 @@ pub fn build() -> Document {
         detail_nav,
         "Back to home",
         "←  BACK TO FIELDWORK",
-        12.,
-        PAPER,
-        false,
-        None,
+        TextStyle {
+            px: 12.,
+            color: PAPER,
+            serif: false,
+            width: None,
+        },
     );
     link(&mut doc, back, Trigger::Click, PrototypeAction::Back);
     text(
@@ -709,40 +755,48 @@ pub fn build() -> Document {
         detail_nav,
         "Chapter",
         "OUR APPROACH   /   01",
-        11.,
-        Rgba::rgb(178, 185, 174),
-        false,
-        None,
+        TextStyle {
+            px: 11.,
+            color: Rgba::rgb(178, 185, 174),
+            serif: false,
+            width: None,
+        },
     );
     text(
         &mut doc,
         detail,
         "Detail eyebrow",
         "GOOD WORK BEGINS WITH A CONVERSATION",
-        12.,
-        Rgba::rgb(245, 149, 108),
-        false,
-        None,
+        TextStyle {
+            px: 12.,
+            color: Rgba::rgb(245, 149, 108),
+            serif: false,
+            width: None,
+        },
     );
     let detail_title = text(
         &mut doc,
         detail,
         "Detail headline",
         "The best spaces\nstart with you.",
-        86.,
-        PAPER,
-        true,
-        Some(1080.),
+        TextStyle {
+            px: 86.,
+            color: PAPER,
+            serif: true,
+            width: Some(1080.),
+        },
     );
     let detail_description = text(
         &mut doc,
         detail,
         "Detail description",
         "Tell us what you’re imagining. We’ll bring an open mind, a fresh perspective, and the care to make it real.",
-        25.,
-        Rgba::rgb(186, 195, 188),
-        false,
-        Some(780.),
+        TextStyle {
+            px: 25.,
+            color: Rgba::rgb(186, 195, 188),
+            serif: false,
+            width: Some(780.),
+        },
     );
     for (id, base, phone) in [(detail_title, 86., 44.), (detail_description, 25., 18.)] {
         let s = doc.find_shape_mut(0, id).unwrap();
@@ -770,10 +824,12 @@ pub fn build() -> Document {
         detail,
         "Prototype note",
         "This is a working, editable prototype.\nUse the button or the back link to return to the first screen.",
-        13.,
-        Rgba::rgb(154, 166, 155),
-        false,
-        Some(700.),
+        TextStyle {
+            px: 13.,
+            color: Rgba::rgb(154, 166, 155),
+            serif: false,
+            width: Some(700.),
+        },
     );
     let _ = note;
 
@@ -798,10 +854,12 @@ pub fn build() -> Document {
         main,
         "Button label",
         "EXPLORE OUR APPROACH  ↗",
-        11.,
-        PAPER,
-        false,
-        None,
+        TextStyle {
+            px: 11.,
+            color: PAPER,
+            serif: false,
+            width: None,
+        },
     );
     crate::layout::reflow(&mut doc, 0, main);
     crate::layout_components::make_component(&mut doc, 0, main).expect("demo button component");

@@ -5,10 +5,13 @@ use rustybuzz::ttf_parser::{Face, GlyphId, Permissions};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+type InstanceKey = (u128, Vec<([u8; 4], u32)>);
+type InstanceEntry = (u128, Arc<Vec<u8>>);
+
 #[derive(Default)]
 pub(super) struct Fonts {
     entries: HashMap<u128, Embedded>,
-    instances: HashMap<(u128,Vec<([u8;4],u32)>),(u128,Arc<Vec<u8>>)>,
+    instances: HashMap<InstanceKey, InstanceEntry>,
 }
 struct Embedded {
     bytes: Arc<Vec<u8>>,

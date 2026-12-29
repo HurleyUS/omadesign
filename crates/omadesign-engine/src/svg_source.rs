@@ -124,6 +124,8 @@ impl SvgPattern {
     /// Render vector paint on a path at the requested viewport resolution.
     /// Args: destination, path, object bounds, view placement, opacity, blend and mask.
     /// Returns without changing the destination when source definitions are invalid.
+    // Stable cross-crate public API; signature preserved so root `src/**` needs zero edits.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         pm: &mut tiny_skia::Pixmap,
@@ -364,17 +366,15 @@ pub fn subset(source: &str, ids: &[String]) -> String {
         for node in roots[index].descendants() {
             for attr in node.attributes() {
                 let value = attr.value();
-                if attr.name() == "href" {
-                    if let Some(id) = value.strip_prefix('#') {
+                if attr.name() == "href"
+                    && let Some(id) = value.strip_prefix('#') {
                         pending.push(id.to_string());
                     }
-                }
                 for part in value.split("url(").skip(1) {
-                    if let Some(value) = part.split(')').next() {
-                        if let Some(id) = value.trim().trim_matches(['\'', '"']).strip_prefix('#') {
+                    if let Some(value) = part.split(')').next()
+                        && let Some(id) = value.trim().trim_matches(['\'', '"']).strip_prefix('#') {
                             pending.push(id.to_string());
                         }
-                    }
                 }
             }
         }

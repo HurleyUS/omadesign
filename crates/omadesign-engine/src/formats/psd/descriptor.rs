@@ -125,7 +125,7 @@ fn number(r: &mut Reader<'_>) -> Result<f64, String> {
 }
 /// Read one versioned ActionDescriptor at the current cursor.
 /// Args: bounded Photoshop reader. Returns its typed fields or a malformed-data error.
-pub fn read_versioned(r: &mut Reader<'_>) -> Result<Descriptor, String> {
+pub(super) fn read_versioned(r: &mut Reader<'_>) -> Result<Descriptor, String> {
     if r.u32()? != 16 {
         return Err("Unsupported Photoshop descriptor version".into());
     }

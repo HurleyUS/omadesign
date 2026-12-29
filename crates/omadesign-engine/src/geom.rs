@@ -1025,6 +1025,8 @@ pub struct PathContour {
     pub closed: bool,
 }
 
+// Public cross-crate enum directly constructed and matched by root `src/**`; keep variant layout stable.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Geom {
     Rect {

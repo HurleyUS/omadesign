@@ -727,7 +727,12 @@ fn parse_path_d(d: &str, vb_x: f32, vb_y: f32, scale: f32) -> Vec<Vec<Pt>> {
                     x += cx;
                     y += cy;
                 }
-                flatten_cubic(&mut cur, cx, cy, x1, y1, x2, y2, x, y, vb_x, vb_y, scale);
+                flatten_cubic(
+                    &mut cur,
+                    [[cx, cy], [x1, y1], [x2, y2], [x, y]],
+                    [vb_x, vb_y],
+                    scale,
+                );
                 cx = x;
                 cy = y;
                 last = LastCurve::Cubic(x2, y2);
@@ -751,7 +756,12 @@ fn parse_path_d(d: &str, vb_x: f32, vb_y: f32, scale: f32) -> Vec<Vec<Pt>> {
                     LastCurve::Cubic(lx, ly) => (2.0 * cx - lx, 2.0 * cy - ly),
                     _ => (cx, cy),
                 };
-                flatten_cubic(&mut cur, cx, cy, x1, y1, x2, y2, x, y, vb_x, vb_y, scale);
+                flatten_cubic(
+                    &mut cur,
+                    [[cx, cy], [x1, y1], [x2, y2], [x, y]],
+                    [vb_x, vb_y],
+                    scale,
+                );
                 cx = x;
                 cy = y;
                 last = LastCurve::Cubic(x2, y2);
@@ -771,7 +781,7 @@ fn parse_path_d(d: &str, vb_x: f32, vb_y: f32, scale: f32) -> Vec<Vec<Pt>> {
                     x += cx;
                     y += cy;
                 }
-                flatten_quad(&mut cur, cx, cy, x1, y1, x, y, vb_x, vb_y, scale);
+                flatten_quad(&mut cur, [[cx, cy], [x1, y1], [x, y]], [vb_x, vb_y], scale);
                 cx = x;
                 cy = y;
                 last = LastCurve::Quad(x1, y1);
@@ -791,7 +801,7 @@ fn parse_path_d(d: &str, vb_x: f32, vb_y: f32, scale: f32) -> Vec<Vec<Pt>> {
                     LastCurve::Quad(lx, ly) => (2.0 * cx - lx, 2.0 * cy - ly),
                     _ => (cx, cy),
                 };
-                flatten_quad(&mut cur, cx, cy, x1, y1, x, y, vb_x, vb_y, scale);
+                flatten_quad(&mut cur, [[cx, cy], [x1, y1], [x, y]], [vb_x, vb_y], scale);
                 cx = x;
                 cy = y;
                 last = LastCurve::Quad(x1, y1);
@@ -812,7 +822,7 @@ fn parse_path_d(d: &str, vb_x: f32, vb_y: f32, scale: f32) -> Vec<Vec<Pt>> {
                     x += cx;
                     y += cy;
                 }
-                for (ax, ay) in svg_arc(cx, cy, rx, ry, rot, large, sweep, x, y) {
+                for (ax, ay) in svg_arc([cx, cy], [rx, ry], rot, large, sweep, [x, y]) {
                     push(&mut cur, ax, ay);
                 }
                 cx = x;
@@ -828,20 +838,9 @@ fn parse_path_d(d: &str, vb_x: f32, vb_y: f32, scale: f32) -> Vec<Vec<Pt>> {
     contours
 }
 
-fn flatten_cubic(
-    cur: &mut Vec<Pt>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    x3: f32,
-    y3: f32,
-    vb_x: f32,
-    vb_y: f32,
-    scale: f32,
-) {
+fn flatten_cubic(cur: &mut Vec<Pt>, p: [[f32; 2]; 4], vb: [f32; 2], scale: f32) {
+    let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = p;
+    let [vb_x, vb_y] = vb;
     for t in 1..=16 {
         let tt = t as f32 / 16.0;
         cur.push(transform_pt(
@@ -854,18 +853,9 @@ fn flatten_cubic(
     }
 }
 
-fn flatten_quad(
-    cur: &mut Vec<Pt>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    vb_x: f32,
-    vb_y: f32,
-    scale: f32,
-) {
+fn flatten_quad(cur: &mut Vec<Pt>, p: [[f32; 2]; 3], vb: [f32; 2], scale: f32) {
+    let [[x0, y0], [x1, y1], [x2, y2]] = p;
+    let [vb_x, vb_y] = vb;
     for t in 1..=12 {
         let tt = t as f32 / 12.0;
         let u = 1.0 - tt;
@@ -881,18 +871,17 @@ fn flatten_quad(
 
 /// SVG elliptical arc → sampled points, endpoint included. Spec: implnote.html#ArcImplementationNotes
 fn svg_arc(
-    x1: f32,
-    y1: f32,
-    mut rx: f32,
-    mut ry: f32,
+    start: [f32; 2],
+    radii: [f32; 2],
     phi_deg: f32,
     large: bool,
     sweep: bool,
-    x2: f32,
-    y2: f32,
+    end: [f32; 2],
 ) -> Vec<(f32, f32)> {
-    rx = rx.abs();
-    ry = ry.abs();
+    let [x1, y1] = start;
+    let [x2, y2] = end;
+    let mut rx = radii[0].abs();
+    let mut ry = radii[1].abs();
     if rx < 1e-6 || ry < 1e-6 || ((x1 - x2).abs() < 1e-6 && (y1 - y2).abs() < 1e-6) {
         return vec![(x2, y2)];
     }

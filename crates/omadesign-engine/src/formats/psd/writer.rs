@@ -193,16 +193,14 @@ pub fn encode_admitted(doc: &Document, large: bool) -> Result<super::AdmittedPsd
             "Document paper was exported as a separate background pixel layer.",
         );
     }
-    collect(
-        doc,
-        None,
-        0,
-        &mut records,
-        &mut visited,
-        &mut used,
-        &mut warnings,
-        depth,
-    )?;
+    let mut state = CollectState {
+        records: &mut records,
+        visited: &mut visited,
+        used: &mut used,
+        warnings: &mut warnings,
+        sample_depth: depth,
+    };
+    collect(doc, None, 0, &mut state)?;
     if visited.len() != doc.layers.len() {
         return Err("Cannot export Photoshop: layer groups contain duplicate IDs, missing parents, or cycles".into());
     }
@@ -273,7 +271,7 @@ pub fn encode_admitted(doc: &Document, large: bool) -> Result<super::AdmittedPsd
         u16(&mut resources, 1039)?;
         resources.extend_from_slice(&[0, 0]);
         section(&mut resources, &doc.color.icc_profile, false)?;
-        if doc.color.icc_profile.len() % 2 != 0 {
+        if !doc.color.icc_profile.len().is_multiple_of(2) {
             resources.push(0);
         }
     }
@@ -320,25 +318,29 @@ pub fn encode_admitted(doc: &Document, large: bool) -> Result<super::AdmittedPsd
     })
 }
 
+struct CollectState<'a> {
+    records: &'a mut Vec<Record>,
+    visited: &'a mut HashSet<u64>,
+    used: &'a mut usize,
+    warnings: &'a mut Vec<String>,
+    sample_depth: u16,
+}
+
 fn collect(
     doc: &Document,
     parent: Option<u64>,
     depth: usize,
-    records: &mut Vec<Record>,
-    visited: &mut HashSet<u64>,
-    used: &mut usize,
-    warnings: &mut Vec<String>,
-    sample_depth: u16,
+    state: &mut CollectState<'_>,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("Photoshop export exceeds the 64 level group nesting limit".into());
     }
     for layer in doc.layers.iter().filter(|layer| layer.parent == parent) {
-        if !visited.insert(layer.id) {
+        if !state.visited.insert(layer.id) {
             return Err("Duplicate Photoshop layer ID or group cycle".into());
         }
         if layer.is_group {
-            records.push(Record {
+            state.records.push(Record {
                 rect: Rect::default(),
                 name: "</Layer group>".into(),
                 blend: *b"norm",
@@ -353,17 +355,12 @@ fn collect(
                 smart_data: None,
                 smart_blocks: Vec::new(),
             });
-            collect(
-                doc,
-                Some(layer.id),
-                depth + 1,
-                records,
-                visited,
-                used,
-                warnings,
-                sample_depth,
-            )?;
+            collect(doc, Some(layer.id), depth + 1, state)?;
         }
+        let records = &mut *state.records;
+        let used = &mut *state.used;
+        let warnings = &mut *state.warnings;
+        let sample_depth = state.sample_depth;
         let mut record = Record {
             rect: Rect::default(),
             name: layer.name.clone(),
@@ -406,9 +403,9 @@ fn collect(
             record.opacity =
                 (record.opacity as f32 * shape.opacity * shape.fill_opacity).round() as u8;
         }
-        if layer.psd_smart.is_some() {
+        if let Some(smart) = layer.psd_smart.as_ref() {
             record.smart_data = Some(super::smart::encode(layer)?);
-            record.smart_blocks = layer.psd_smart.as_ref().unwrap().retained_blocks.clone();
+            record.smart_blocks = smart.retained_blocks.clone();
         }
         if layer.is_group {
             if layer.filters.active() && record.overlay.is_none() {

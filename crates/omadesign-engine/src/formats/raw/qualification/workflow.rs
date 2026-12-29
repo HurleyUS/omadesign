@@ -162,9 +162,11 @@ pub(super) fn run(
                     record_reference(
                         reference,
                         path,
-                        [raw.width, raw.height],
-                        raw.pixels.as_slice(),
-                        3,
+                        ReferencePlane {
+                            dimensions: [raw.width, raw.height],
+                            pixels: raw.pixels.as_slice(),
+                            channels: 3,
+                        },
                         &mut comparisons,
                         &mut compared_kinds,
                         &mut errors,
@@ -189,9 +191,11 @@ pub(super) fn run(
                         record_reference(
                             reference,
                             path,
-                            [sensor.width, sensor.height],
-                            &sensor.samples,
-                            1,
+                            ReferencePlane {
+                                dimensions: [sensor.width, sensor.height],
+                                pixels: &sensor.samples,
+                                channels: 1,
+                            },
                             &mut comparisons,
                             &mut compared_kinds,
                             &mut errors,
@@ -243,9 +247,11 @@ pub(super) fn run(
                             record_reference(
                                 reference,
                                 path,
-                                [decoded.width(), decoded.height()],
-                                pixels,
-                                4,
+                                ReferencePlane {
+                                    dimensions: [decoded.width(), decoded.height()],
+                                    pixels,
+                                    channels: 4,
+                                },
                                 &mut comparisons,
                                 &mut compared_kinds,
                                 &mut errors,
@@ -534,18 +540,28 @@ fn prepare_reference(
     if valid { path } else { None }
 }
 
+#[derive(Clone, Copy)]
+struct ReferencePlane<'a> {
+    dimensions: [u32; 2],
+    pixels: &'a [u16],
+    channels: usize,
+}
+
 /// Compare same-plane u16 samples against an independently pinned file.
 /// Args: reference, path, actual geometry/samples/channel count and receipts. Returns nothing.
 fn record_reference(
     reference: &Reference,
     path: &Path,
-    dimensions: [u32; 2],
-    pixels: &[u16],
-    channels: usize,
+    plane: ReferencePlane<'_>,
     comparisons: &mut Vec<Value>,
     kinds: &mut BTreeSet<String>,
     errors: &mut Vec<Problem>,
 ) {
+    let ReferencePlane {
+        dimensions,
+        pixels,
+        channels,
+    } = plane;
     eprintln!(
         "RAW_REFERENCE_BEGIN {} samples={}",
         reference.id,
@@ -653,8 +669,8 @@ fn hash_samples(samples: &[u16]) -> String {
     let mut hash = Sha256::new();
     for chunk in samples.chunks(4096) {
         let mut bytes = [0u8; 8192];
-        for (sample, target) in chunk.iter().zip(bytes.chunks_exact_mut(2)) {
-            target.copy_from_slice(&sample.to_le_bytes());
+        for (sample, target) in chunk.iter().zip(bytes.as_chunks_mut::<2>().0) {
+            *target = sample.to_le_bytes();
         }
         hash.update(&bytes[..chunk.len() * 2]);
     }
@@ -851,10 +867,10 @@ fn compare_render(
             if actual.data[offset + 3] != 255 {
                 return Err("render lost opaque sensor coverage".into());
             }
-            for c in 0..3 {
+            for (c, &exp) in expected.iter().enumerate() {
                 stats.add(
                     c,
-                    (f64::from(actual.data[offset + c]) / 255.0 - expected[c]).abs(),
+                    (f64::from(actual.data[offset + c]) / 255.0 - exp).abs(),
                 );
             }
         }

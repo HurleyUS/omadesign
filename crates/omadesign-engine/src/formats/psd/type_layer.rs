@@ -275,8 +275,7 @@ pub fn decode(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Shape, TypeDa
         if let Some(children) = engine
             .path(&["EngineDict", "Rendered", "Shapes", "Children"])
             .and_then(E::as_array)
-        {
-            if let Some(box_bounds) = children
+            && let Some(box_bounds) = children
                 .first()
                 .and_then(|v| v.path(&["Cookie", "Photoshop", "BoxBounds"]))
                 .and_then(E::as_array)
@@ -288,7 +287,6 @@ pub fn decode(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Shape, TypeDa
                     run.wrap_width = Some(right - left);
                 }
             }
-        }
     } else {
         warn(
             warnings,

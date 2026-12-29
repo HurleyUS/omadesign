@@ -17,7 +17,7 @@ fn source_fixture(depth: Depth) -> Source {
         [0.25, 0.5, 0.75, 1.]
     };
     let pixels = if depth == Depth::U8 {
-        Pixels::from_rgba(8, 4, vec![64, 128, 191, 255].repeat(32)).unwrap()
+        Pixels::from_rgba(8, 4, [64, 128, 191, 255].repeat(32)).unwrap()
     } else {
         Pixels::from_samples(8, 4, depth, value.repeat(32)).unwrap()
     };

@@ -399,7 +399,8 @@ mod tests {
         });
     }
 
-    fn advanced_layout_cases() -> [(&'static str, fn(&mut Shape)); 9] {
+    type LayoutCase = (&'static str, fn(&mut Shape));
+    fn advanced_layout_cases() -> [LayoutCase; 9] {
         use crate::layout::{AutoStack, GridTrack, LayoutBreakpoint, StackAlign};
         [
             ("explicit first column", |shape| {
@@ -538,30 +539,7 @@ mod tests {
         for version in 0..=41 {
             let supported = matches!(
                 version,
-                1..=17
-                    | 18
-                    | 19
-                    | 20
-                    | 21
-                    | 22
-                    | 23
-                    | 24
-                    | 25
-                    | 26
-                    | 27
-                    | 28
-                    | 29
-                    | 30
-                    | 31
-                    | 32
-                    | 33
-                    | 34
-                    | 35
-                    | 36
-                    | 37
-                    | 38
-                    | 39
-                    | 40
+                1..=40
             );
             assert_eq!(supports_version(version), supported, "reader {version}");
             envelope["version"] = version.into();

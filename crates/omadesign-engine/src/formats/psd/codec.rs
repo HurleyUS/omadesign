@@ -245,7 +245,17 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed, String> {
         None
     };
     let saved_channels = match merged.as_ref().filter(|_| wants_extras) {
-        Some(samples) => channel_info.channels(samples, width, height, depth, channels - extras, extras, &mut warnings)?,
+        Some(samples) => channel_info.channels(
+            samples,
+            super::channels::ChannelLayout {
+                w: width,
+                h: height,
+                depth,
+                first: channels - extras,
+                count: extras,
+            },
+            &mut warnings,
+        )?,
         None => Vec::new(),
     };
     let merged = merged.filter(|_| layers.is_empty());

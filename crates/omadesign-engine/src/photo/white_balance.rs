@@ -2,6 +2,7 @@
 use super::{DevelopParams, RgbaImage};
 
 /// Channel gains the develop pipeline uses for temperature and tint (−100..100).
+#[cfg(test)]
 pub(crate) fn gains(temperature: f32, tint: f32) -> [f32; 3] {
     let t = temperature.clamp(-100., 100.) / 100.;
     let ti = tint.clamp(-100., 100.) / 100.;
@@ -13,7 +14,7 @@ pub(crate) fn gains(temperature: f32, tint: f32) -> [f32; 3] {
 pub fn auto_white_balance(p: &mut DevelopParams, img: &RgbaImage) {
     let mut sum = [0f64; 3];
     let mut n = 0f64;
-    for px in img.data.chunks_exact(4).filter(|px| px[3] > 0) {
+    for px in img.data.as_chunks::<4>().0.iter().filter(|px| px[3] > 0) {
         for k in 0..3 {
             sum[k] += px[k] as f64;
         }

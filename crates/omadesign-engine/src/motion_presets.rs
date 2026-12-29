@@ -161,7 +161,8 @@ pub fn apply(
             .max(target.bounds.height())
             .clamp(40.0, 400.0)
             * amount;
-        let mut channels: Vec<(Prop, Vec<(f32, f32, Ease)>)> = vec![];
+        type ChannelCurve = (Prop, Vec<(f32, f32, Ease)>);
+        let mut channels: Vec<ChannelCurve> = vec![];
         let mut add = |prop, points: &[(f32, f32, Ease)]| channels.push((prop, points.to_vec()));
         use Ease::{EaseIn, EaseInOut, EaseOut, Linear};
         match preset {

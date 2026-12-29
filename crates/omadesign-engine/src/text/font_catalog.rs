@@ -243,7 +243,7 @@ pub fn face_bytes(data: &[u8], index: u32) -> Result<Vec<u8>, String> {
     let directory_end = offset.checked_add(12 + tables * 16).ok_or_else(invalid)?;
     let directory = data.get(offset + 12..directory_end).ok_or_else(invalid)?;
     let mut tables = std::collections::BTreeMap::new();
-    for table in directory.chunks_exact(16) {
+    for table in directory.as_chunks::<16>().0 {
         let tag = table[..4].try_into().unwrap();
         let start = u32::from_be_bytes(table[8..12].try_into().unwrap()) as usize;
         let len = u32::from_be_bytes(table[12..16].try_into().unwrap()) as usize;

@@ -404,7 +404,7 @@ fn develop_checked_impl<T: OutputChannel>(
 
     let transform =
         |i: usize| -> Result<[f32; 4], String> {
-            if i % 4096 == 0 {
+            if i.is_multiple_of(4096) {
                 progress.check()?;
             }
             let [mut r, mut g, mut b, a] = if optical {
@@ -718,6 +718,7 @@ fn eval_curve(x: f32, pts: &[f32; 5]) -> f32 {
     pil(a + (b - a) * f)
 }
 
+#[cfg(test)]
 fn box_blur(lum: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
     box_blur_checked(lum, w, h, radius, &crate::ml::NoProgress).expect("photo preview allocation")
 }
@@ -795,7 +796,7 @@ impl Default for Histogram {
 
 pub fn histograms(img: &RgbaImage) -> [Histogram; 4] {
     let mut bins = [[0u32; 256]; 4];
-    for px in img.data.chunks_exact(4) {
+    for px in img.data.as_chunks::<4>().0 {
         let l = (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) as usize;
         bins[0][px[0] as usize] += 1;
         bins[1][px[1] as usize] += 1;
@@ -816,7 +817,7 @@ pub fn histograms(img: &RgbaImage) -> [Histogram; 4] {
 pub fn auto_tone(p: &mut DevelopParams, img: &RgbaImage) {
     let mut bins = [0usize; 256];
     let mut count = 0;
-    for px in img.data.chunks_exact(4).step_by(4) {
+    for px in img.data.as_chunks::<4>().0.iter().step_by(4) {
         let luma = pixel_luma(px[0] as f32, px[1] as f32, px[2] as f32) as usize;
         bins[luma.min(255)] += 1;
         count += 1;
@@ -889,7 +890,7 @@ fn sample_dawn() -> RgbaImage {
     let (w, h) = (1920u32, 1080u32);
     let mut data = vec![0u8; w as usize * h as usize * 4];
     let horizon = 0.62_f32;
-    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+    for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (i % w as usize) as f32;
         let y = (i / w as usize) as f32;
         let nx = x / w as f32;
@@ -953,7 +954,7 @@ fn sample_quiet() -> RgbaImage {
     let mut data = vec![0u8; w as usize * h as usize * 4];
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.45;
-    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+    for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (i % w as usize) as f32;
         let y = (i / w as usize) as f32;
         let nx = x / w as f32;
@@ -1009,7 +1010,7 @@ fn sample_testchart() -> RgbaImage {
     let mut data = vec![0u8; w as usize * h as usize * 4];
     let bands = 8;
     let band_h = h / bands;
-    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+    for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (i % w as usize) as f32;
         let y = (i / w as usize) as f32;
         let nx = x / w as f32;
@@ -1130,7 +1131,7 @@ mod tests {
 
     fn gray_rgba(v: u8, w: u32, h: u32) -> RgbaImage {
         let mut data = vec![0u8; w as usize * h as usize * 4];
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[v, v, v, 255]);
         }
         RgbaImage { w, h, data }
@@ -1181,8 +1182,8 @@ mod tests {
         assert_eq!(out.data.len(), img.data.len());
         assert!(
             img.data
-                .chunks_exact(4)
-                .zip(out.data.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(out.data.as_chunks::<4>().0)
                 .all(|(src, dst)| src[3] == dst[3])
         );
     }
@@ -1201,8 +1202,10 @@ mod tests {
     #[test]
     fn develop_rotation_swaps_dimensions() {
         let img = gray_rgba(128, 80, 50);
-        let mut p = DevelopParams::default();
-        p.rotate = 90;
+        let mut p = DevelopParams {
+            rotate: 90,
+            ..Default::default()
+        };
         let out = develop(&img, &p);
         assert_eq!((out.w, out.h), (50, 80));
         p.rotate = 0;
@@ -1219,7 +1222,7 @@ mod tests {
         p.exposure = 2.0;
         let lit = develop(&img, &p);
         let bmean = |im: &RgbaImage| {
-            im.data.chunks_exact(4).map(|px| px[0] as u32).sum::<u32>() / (im.data.len() / 4) as u32
+            im.data.as_chunks::<4>().0.iter().map(|px| px[0] as u32).sum::<u32>() / (im.data.len() / 4) as u32
         };
         assert!(bmean(&lit) > bmean(&base));
     }
@@ -1282,8 +1285,8 @@ mod tests {
         assert!(
             small
                 .data
-                .chunks_exact(4)
-                .all(|px| px == [128, 128, 128, 255])
+                .as_chunks::<4>().0.iter()
+                .all(|px| *px == [128, 128, 128, 255])
         );
         assert_eq!(img.downscaled(128), img);
     }

@@ -80,11 +80,10 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<String>), String> {
         for path in
             std::iter::once(t.font.as_str()).chain(t.spans.iter().filter_map(|s| s.font.as_deref()))
         {
-            if !ex.fonts.contains_key(path) {
-                if let Some(info) = font_info(path) {
+            if !ex.fonts.contains_key(path)
+                && let Some(info) = font_info(path) {
                     ex.fonts.insert(path.into(), info);
                 }
-            }
         }
     }
     ex.validate_threads()?;
@@ -593,14 +592,12 @@ impl Exporter<'_> {
         if let LayerKind::Raster {
             rotation, shear, ..
         } = &l.kind
-        {
-            if *rotation != 0. || *shear != 0. {
+            && (*rotation != 0. || *shear != 0.) {
                 warn(
                     &mut self.notes,
                     "IDML rotated or sheared raster placement exports into its rectangular frame.",
                 );
             }
-        }
         Ok(format!(
             "<Rectangle Self=\"graphic{}\" Name=\"{}\" ItemLayer=\"{}\" Visible=\"{}\" Locked=\"{}\" ItemTransform=\"1 0 0 1 {} {}\" FillColor=\"Swatch/None\" StrokeColor=\"Swatch/None\" StrokeWeight=\"0\" GeometricBounds=\"{} {} {} {}\">{}<Image Self=\"image{}\" ItemTransform=\"1 0 0 1 0 0\" GeometricBounds=\"{} {} {} {}\">{data}<Link Self=\"link{}\" LinkResourceURI=\"{}\" LinkResourceFormat=\"PNG\" StoredState=\"{state}\" LinkClassID=\"35906\" LinkClientID=\"257\"/></Image><TransparencySetting><BlendingSetting Opacity=\"{}\" BlendMode=\"Normal\"/></TransparencySetting></Rectangle>",
             l.id,

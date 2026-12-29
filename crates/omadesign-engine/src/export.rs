@@ -15,6 +15,8 @@ use crate::{document::Document, ml::Progress, photo::PhotoImage, upscale};
 use image::{DynamicImage, RgbaImage};
 use std::{io::Write, path::Path};
 
+// Public cross-crate enum directly pattern-matched by root `src/**`; keep variant layout stable.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum Source {
     Document(Document),

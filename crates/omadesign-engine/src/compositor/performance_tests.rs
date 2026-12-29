@@ -356,18 +356,21 @@ fn reference_layer(
     let mut filters = layer.filters.clone();
     crate::filter::scale(&mut filters,transform.get_scale().0);
     let mut content = Pixmap::new(pm.width(), pm.height()).unwrap();
+    let sources = doc.mask_sources();
     draw_content(
         &mut content,
         layer,
         transform,
-        None,
-        None,
         1.0,
         tiny_skia::BlendMode::SourceOver,
-        None,
-        doc,
-        Some(overrides),
-        &doc.mask_sources(),
+        LayerRender {
+            brush: None,
+            preview: None,
+            motion_t: None,
+            doc,
+            overrides: Some(overrides),
+            sources: &sources,
+        },
     );
     if let Some(pixels) = &layer.mask {
         let mut placed = Pixmap::new(pm.width(), pm.height()).unwrap();
@@ -586,16 +589,19 @@ fn bounded_layer_surfaces_match_full_viewport_compositing() {
     for shape in vector.kind.shapes_mut().unwrap() {
         shape.geom.translate(Pt::new(20.0, 22.0));
     }
+    let sources = doc.mask_sources();
     let region = layer_region(
         &vector,
         Transform::identity(),
-        None,
-        None,
-        None,
-        &doc,
-        None,
-        121,
-        97,
+        LayerRender {
+            brush: None,
+            preview: None,
+            motion_t: None,
+            doc: &doc,
+            overrides: None,
+            sources: &sources,
+        },
+        [121, 97],
     )
     .unwrap();
     assert!(region.x() > 0 && region.y() > 0 && region.width() < 121 && region.height() < 97);
@@ -662,16 +668,19 @@ fn bounded_layer_surfaces_match_full_viewport_compositing() {
                 let mut expected = backdrop();
                 reference_layer(&mut expected, layer, transform, &doc, &overrides);
                 let mut actual = backdrop();
+                let sources = doc.mask_sources();
                 draw_layer(
                     &mut actual,
                     layer,
                     transform,
-                    None,
-                    None,
-                    None,
-                    &doc,
-                    Some(&overrides),
-                    &doc.mask_sources(),
+                    LayerRender {
+                        brush: None,
+                        preview: None,
+                        motion_t: None,
+                        doc: &doc,
+                        overrides: Some(&overrides),
+                        sources: &sources,
+                    },
                 );
                 assert_pixels_equal(
                     &actual,

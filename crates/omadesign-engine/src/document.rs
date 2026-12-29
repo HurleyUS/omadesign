@@ -425,13 +425,12 @@ impl Shape {
         let mut geometry = self.geom.clone();
         if matches!(geometry, Geom::Ellipse { .. } | Geom::Rect { .. }) {
             geometry = geometry.to_path();
-            if matches!(self.geom, Geom::Rect { .. }) {
-                if let Geom::Path { anchors, .. } = &mut geometry {
+            if matches!(self.geom, Geom::Rect { .. })
+                && let Geom::Path { anchors, .. } = &mut geometry {
                     for (a, radius) in anchors.iter_mut().zip(self.effective_corners()) {
                         a.radius = radius;
                     }
                 }
-            }
         }
         if let Geom::Text(run) = &geometry
             && let Some(path) = crate::text::outline_path(run)
@@ -616,9 +615,9 @@ impl Pixels {
     /// Every pixel has alpha 0.
     pub fn is_invisible(&self) -> bool {
         if let Some(native) = &self.native {
-            return native.samples.chunks_exact(4).all(|p| p[3] <= 0.);
+            return native.samples.as_chunks::<4>().0.iter().all(|p| p[3] <= 0.);
         }
-        self.data.is_empty() || self.data.chunks_exact(4).all(|p| p[3] == 0)
+        self.data.is_empty() || self.data.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
     }
 
     /// `Some` when every pixel is the same rgba.
@@ -628,9 +627,9 @@ impl Pixels {
         {
             return color;
         }
-        let color = self.data.chunks_exact(4).next().and_then(|first| {
+        let color = self.data.as_chunks::<4>().0.iter().next().and_then(|first| {
             self.data
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .all(|pixel| pixel == first)
                 .then(|| Rgba::new(first[0], first[1], first[2], first[3]))
         });
@@ -644,7 +643,7 @@ impl Pixels {
     pub fn try_from_pixmap(pm: &tiny_skia::Pixmap) -> Result<Self, String> {
         let mut data = crate::resources::global()
             .allocate_now::<u8, _>(pm.data().len(), &crate::deep_color::storage::check)?;
-        for (dst, src) in data.as_mut_slice().chunks_exact_mut(4).zip(pm.pixels()) {
+        for (dst, src) in data.as_mut_slice().as_chunks_mut::<4>().0.iter_mut().zip(pm.pixels()) {
             let color = src.demultiply();
             dst.copy_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
         }
@@ -1126,16 +1125,14 @@ impl Artboard {
     pub fn handle_pts(&self) -> [Pt; 8] {
         let b = self.local_bounds();
         let c = self.center();
-        let mut hs = [Pt::ZERO; 8];
-        for i in 0..8 {
+        std::array::from_fn(|i| {
             let p = b.handle(i);
-            hs[i] = if self.rotation.abs() < 1e-5 {
+            if self.rotation.abs() < 1e-5 {
                 p
             } else {
                 p.rotate_about(c, self.rotation)
-            };
-        }
-        hs
+            }
+        })
     }
 
     pub fn rotate_handle_pt(&self) -> Pt {
@@ -1485,6 +1482,8 @@ impl Document {
         Self::new_with_options(name, width, height, dpi, false, 1, false, false)
     }
 
+    // Stable cross-crate public API called directly by root `src/app.rs`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new_with_options(
         name: impl Into<String>,
         width: f32,
@@ -2276,6 +2275,10 @@ impl History {
 
     pub fn len(&self) -> usize {
         self.undo.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.undo.is_empty()
     }
 
     /// Inspect the actual committed edit sequence without copying document data.

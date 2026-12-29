@@ -4,6 +4,8 @@ use crate::photo::RgbaImage;
 use std::path::Path;
 use std::process::Command;
 
+// Public cross-crate enum directly pattern-matched by root `src/**`; keep variant layout stable.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum Imported {
     Photo(Box<crate::photo::PhotoImage>),
@@ -105,7 +107,7 @@ pub fn open_with_progress(path: &Path, stage: impl Fn(&'static str)) -> Result<I
         legacy = read_bounded(path)?;
         &legacy
     };
-    if kind == "svg" || looks_svg(&bytes) {
+    if kind == "svg" || looks_svg(bytes) {
         stage("Reading SVG objects");
         let decoded;
         let data = if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -133,7 +135,7 @@ pub fn open_with_progress(path: &Path, stage: impl Fn(&'static str)) -> Result<I
             .unwrap_or(Path::new("."))
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        let (doc, notes) = crate::formats::idml::read_with_links(&bytes, &name, &|uri| {
+        let (doc, notes) = crate::formats::idml::read_with_links(bytes, &name, &|uri| {
             let candidate = match url::Url::parse(uri) {
                 Ok(url) if url.scheme() == "file" => url.to_file_path().ok()?,
                 Ok(_) => return None,
@@ -148,21 +150,21 @@ pub fn open_with_progress(path: &Path, stage: impl Fn(&'static str)) -> Result<I
         return document(doc, notes);
     }
     if kind == "ora" {
-        let (doc, notes) = crate::formats::openraster::read(&bytes, &name)?;
+        let (doc, notes) = crate::formats::openraster::read(bytes, &name)?;
         return document(doc, notes);
     }
-    if kind == "xcf" || crate::formats::xcf::looks_like(&bytes) {
-        let (doc, notes) = crate::formats::xcf::read(&bytes, &name)?;
+    if kind == "xcf" || crate::formats::xcf::looks_like(bytes) {
+        let (doc, notes) = crate::formats::xcf::read(bytes, &name)?;
         return document(doc, notes);
     }
     if kind == "psd" || bytes.starts_with(b"8BPS") {
-        let result = crate::formats::psd::decode(&bytes, &name)?;
+        let result = crate::formats::psd::decode(bytes, &name)?;
         return document(result.document, result.warnings);
     }
     if kind == "pdf" || kind == "ai" || bytes.starts_with(b"%PDF-") {
         let editing_error = if kind == "ai" {
             stage("Reading Illustrator editing data");
-            match crate::formats::illustrator::read_with_path(&bytes, &name, Some(path)) {
+            match crate::formats::illustrator::read_with_path(bytes, &name, Some(path)) {
                 Ok((doc, notes)) => return document(doc, notes),
                 Err(error) if crate::formats::illustrator::picture_import_failed(&error) => {
                     return Err(error);
@@ -190,7 +192,7 @@ pub fn open_with_progress(path: &Path, stage: impl Fn(&'static str)) -> Result<I
             }
             return Ok(imported);
         }
-        let (mut doc, mut notes) = crate::formats::pdf::read(&bytes, &name)?;
+        let (mut doc, mut notes) = crate::formats::pdf::read(bytes, &name)?;
         if kind == "ai" {
             let id = doc.retain_source(crate::source_attachment::SourceAttachment::new(
                 &name,
@@ -211,7 +213,7 @@ pub fn open_with_progress(path: &Path, stage: impl Fn(&'static str)) -> Result<I
         let (doc, notes) = crate::formats::affinity::read_document(path)?;
         return document(doc, notes);
     }
-    match crate::formats::decode_image(&bytes) {
+    match crate::formats::decode_image(bytes) {
         Ok(pixels) if pixels.native.is_some() => {
             let mut doc = crate::document::Document::new(&name, 1., 1., 72.);
             doc.width = pixels.w as f32;

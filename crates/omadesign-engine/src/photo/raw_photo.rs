@@ -12,22 +12,6 @@ pub struct AdmittedImage {
     #[doc(hidden)]
     pub memory: Arc<resources::Lease>,
 }
-impl AdmittedImage {
-    /// Admit an already bounded derived preview into retained ownership.
-    /// Args: validated RGBA preview. Returns its owner or an immediate pressure error.
-    pub(crate) fn from_raster(image: RgbaImage) -> Result<Self, String> {
-        if image.w == 0
-            || image.h == 0
-            || u64::from(image.w) * u64::from(image.h) * 4 != image.data.len() as u64
-        {
-            return Err("Invalid photo preview".into());
-        }
-        let memory = resources::global()
-            .reserve_now(image.data.capacity() as u64, &Cancellation::default())?;
-        Ok(Self { image, memory })
-    }
-}
-
 #[derive(Debug)]
 pub struct AdmittedSamples {
     pub width: u32,
@@ -73,9 +57,6 @@ impl EncodedPhoto {
     /// Args: self. Returns the same byte allocation with its exclusive live lease.
     pub(crate) fn into_allocation(self) -> Result<Arc<resources::Allocation<u8>>, String> {
         resources::global().adopt(self.bytes, self._memory)
-    }
-    pub(crate) fn into_vec(self) -> Vec<u8> {
-        self.bytes
     }
 }
 
@@ -168,8 +149,8 @@ fn png16(
             .map_err(|e| e.to_string())?;
         for source in data.chunks_exact(w as usize * 4) {
             cancel.check()?;
-            for (sample, target) in source.iter().zip(row.as_mut_slice().chunks_exact_mut(2)) {
-                target.copy_from_slice(&sample.to_be_bytes());
+            for (sample, target) in source.iter().zip(row.as_mut_slice().as_chunks_mut::<2>().0) {
+                *target = sample.to_be_bytes();
             }
             stream
                 .write_all(row.as_slice())
@@ -297,7 +278,7 @@ impl LinearImage {
                         }
                     }
                 }
-                for (target, (left, weights)) in row.chunks_exact_mut(3).zip(&horizontal) {
+                for (target, (left, weights)) in row.as_chunks_mut::<3>().0.iter_mut().zip(&horizontal) {
                     for c in 0..3 {
                         let value = weights
                             .iter()
@@ -711,8 +692,8 @@ impl PhotoImage {
                 let mut rgb =
                     resources::global().allocate::<u8, _>(w as usize * h as usize * 3, cancel)?;
                 for (index, (pixel, target)) in data
-                    .chunks_exact(4)
-                    .zip(rgb.as_mut_slice().chunks_exact_mut(3))
+                    .as_chunks::<4>().0.iter()
+                    .zip(rgb.as_mut_slice().as_chunks_mut::<3>().0)
                     .enumerate()
                 {
                     if index % 4096 == 0 {
@@ -950,7 +931,7 @@ mod tests {
         let photo = PhotoImage::from_raw("linear".into(), raw).unwrap();
         let native = photo.developed_f32(&Cancellation::default()).unwrap();
         assert_eq!((native.width, native.height), (2, 1));
-        for (pixel, source) in native.samples.chunks_exact(4).zip(values.chunks_exact(3)) {
+        for (pixel, source) in native.samples.as_chunks::<4>().0.iter().zip(values.as_chunks::<3>().0) {
             for c in 0..3 {
                 let x = f64::from(source[c]) / 65535.;
                 let expected = if x <= 0.0031308 {

@@ -14,19 +14,30 @@ impl Default for Budget {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DrawFrame<'a> {
+    pub(super) transform: Transform,
+    pub(super) time: f32,
+    pub(super) depth: usize,
+    pub(super) poses: &'a HashMap<u64, Pose>,
+}
+
 /// Composite bounded nested documents after the parent artwork.
 /// Args: destination, document transform/time, frame poses, cancellation and traversal budget.
 /// Returns a named resource, expression or cancellation error.
 pub(super) fn draw(
     pm: &mut Pixmap,
     doc: &Document,
-    transform: Transform,
-    time: f32,
-    depth: usize,
-    poses: &HashMap<u64, Pose>,
+    frame: DrawFrame<'_>,
     keep: &mut dyn FnMut() -> bool,
     budget: &mut Budget,
 ) -> Result<(), String> {
+    let DrawFrame {
+        transform,
+        time,
+        depth,
+        poses,
+    } = frame;
     if depth > crate::motion::compositions::MAX_DEPTH {
         return Err("CompositionDepth: at most eight nested compositions".into());
     }
@@ -186,10 +197,12 @@ pub(super) fn draw(
         draw(
             &mut child,
             &comp.document,
-            child_transform,
-            local_time,
-            depth + 1,
-            &child_poses,
+            DrawFrame {
+                transform: child_transform,
+                time: local_time,
+                depth: depth + 1,
+                poses: &child_poses,
+            },
             keep,
             budget,
         )?;
@@ -340,10 +353,12 @@ mod tests {
         draw(
             &mut pm,
             &doc,
-            Transform::from_scale(scale, scale),
-            0.,
-            0,
-            &HashMap::new(),
+            DrawFrame {
+                transform: Transform::from_scale(scale, scale),
+                time: 0.,
+                depth: 0,
+                poses: &HashMap::new(),
+            },
             &mut || true,
             &mut budget,
         )
@@ -382,10 +397,12 @@ mod tests {
         draw(
             &mut pm,
             &doc,
-            transform,
-            0.,
-            0,
-            &HashMap::new(),
+            DrawFrame {
+                transform,
+                time: 0.,
+                depth: 0,
+                poses: &HashMap::new(),
+            },
             &mut || true,
             &mut budget,
         )
@@ -408,10 +425,12 @@ mod tests {
         draw(
             &mut pm,
             &doc,
-            Transform::identity(),
-            0.,
-            0,
-            &HashMap::new(),
+            DrawFrame {
+                transform: Transform::identity(),
+                time: 0.,
+                depth: 0,
+                poses: &HashMap::new(),
+            },
             &mut || true,
             &mut Budget::default(),
         )
@@ -422,10 +441,12 @@ mod tests {
             draw(
                 &mut pm,
                 &doc,
-                Transform::identity(),
-                0.,
-                0,
-                &HashMap::new(),
+                DrawFrame {
+                    transform: Transform::identity(),
+                    time: 0.,
+                    depth: 0,
+                    poses: &HashMap::new(),
+                },
                 &mut || true,
                 &mut Budget {
                     remaining: 128,

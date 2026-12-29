@@ -24,7 +24,7 @@ fn encode(chunks: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Result<String, 
     }
     let bytes = encoder.finish().map_err(|e| e.to_string())?.finish()?;
     let _encoded =
-        resources::global().reserve_now((bytes.len() as u64 + 2) / 3 * 4, &storage::check)?;
+        resources::global().reserve_now((bytes.len() as u64).div_ceil(3) * 4, &storage::check)?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()))
 }
 
@@ -175,8 +175,8 @@ fn floats<C: CancellationCheck + ?Sized>(
         .zip(out.as_mut_slice().chunks_mut(16384))
     {
         check.check()?;
-        for (src, dst) in src.chunks_exact(4).zip(dst) {
-            *dst = f32::from_le_bytes(src.try_into().unwrap());
+        for (src, dst) in src.as_chunks::<4>().0.iter().zip(dst) {
+            *dst = f32::from_le_bytes(*src);
             if !dst.is_finite() {
                 return Err("Nonfinite live native sample".into());
             }

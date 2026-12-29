@@ -68,8 +68,8 @@ impl CaseStorage {
         let mut minimum_free = 0;
         let mut schedule_sha256 = None;
         let mut destination = None;
-        if let Some((scheduled, digest)) = scheduled()? {
-            if scheduled.case == case.id {
+        if let Some((scheduled, digest)) = scheduled()?
+            && scheduled.case == case.id {
                 if !approved(&scheduled)
                     || case.source.sha256.as_deref() != Some(scheduled.source_sha256.as_str())
                 {
@@ -81,7 +81,6 @@ impl CaseStorage {
                 schedule_sha256 = Some(digest);
                 destination = scheduled.destination;
             }
-        }
         let (directory, pinned, mount) = if directory.starts_with("/home") {
             if destination.is_some() {
                 return Err("Scheduled Mac case cannot fall back to /home".into());

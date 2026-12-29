@@ -294,8 +294,10 @@ mod tests {
                 .optics,
             OpticalSettings::default()
         );
-        let mut settings = OpticalSettings::default();
-        settings.scale = f32::NAN;
+        let settings = OpticalSettings {
+            scale: f32::NAN,
+            ..Default::default()
+        };
         assert!(!settings.valid());
     }
 }
@@ -339,8 +341,8 @@ mod resized_camera_tests {
 
     fn mean_error(a: &RgbaImage, b: &RgbaImage) -> f64 {
         a.data
-            .chunks_exact(4)
-            .zip(b.data.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(b.data.as_chunks::<4>().0)
             .map(|(a, b)| {
                 a[..3]
                     .iter()

@@ -72,37 +72,37 @@ pub(super) fn reset_admission() {
     CACHE.with_borrow_mut(|cache| cache.admission.reset());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_clear() {
     CACHE.with_borrow_mut(|cache| *cache = Cache::default());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_bytes() -> usize {
     CACHE.with_borrow(|cache| cache.bytes)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_len() -> usize {
     CACHE.with_borrow(|cache| cache.entries.len())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_sum_bytes() -> usize {
     CACHE.with_borrow(|cache| cache.entries.values().map(|entry| entry.bytes).sum())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_frequency(id: u64) -> u8 {
     CACHE.with_borrow(|cache| cache.admission.frequency(id))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_render(id: u64, source: Pixmap, filters: &FilterStack) -> Arc<Pixmap> {
     render(id, source, filters)

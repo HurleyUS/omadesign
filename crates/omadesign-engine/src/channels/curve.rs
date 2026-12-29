@@ -1,6 +1,8 @@
 //! Scalar curves evaluate original float coverage without a byte LUT.
 use super::Plane;
-use crate::{deep_color::storage, resources::CancellationCheck};
+#[cfg(test)]
+use crate::deep_color::storage;
+use crate::resources::CancellationCheck;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -400,16 +400,18 @@ mod layout_tests {
         assert!(!a.is_empty());
         assert!(!b.is_empty());
         assert_ne!(a, b);
-        let mut path = crate::text_geometry::TextOnPath::default();
-        path.cache = Some(crate::text_geometry::ArcPath::new(
-            vec![[
-                Pt::new(0., 100.),
-                Pt::new(100., 100.),
-                Pt::new(200., 100.),
-                Pt::new(300., 100.),
-            ]],
-            false,
-        ));
+        let path = crate::text_geometry::TextOnPath {
+            cache: Some(crate::text_geometry::ArcPath::new(
+                vec![[
+                    Pt::new(0., 100.),
+                    Pt::new(100., 100.),
+                    Pt::new(200., 100.),
+                    Pt::new(300., 100.),
+                ]],
+                false,
+            )),
+            ..Default::default()
+        };
         light.frame = None;
         heavy.frame = None;
         light.on_path = Some(path.clone());

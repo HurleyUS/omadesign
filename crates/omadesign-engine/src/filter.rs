@@ -160,6 +160,9 @@ pub enum GlowSource {
     Edge,
     Center,
 }
+/// Factory entry in the effect catalog (`(display_name, default_constructor)`).
+pub type FxCatalogEntry = (&'static str, fn() -> Fx);
+
 impl Fx {
     pub fn name(&self) -> &'static str {
         match self {
@@ -184,7 +187,7 @@ impl Fx {
         }
     }
 
-    pub fn catalog() -> &'static [(&'static str, fn() -> Fx)] {
+    pub fn catalog() -> &'static [FxCatalogEntry] {
         &[
             ("Gaussian blur", || Fx::Blur { std: 8.0 }),
             ("Drop shadow", || Fx::Shadow {
@@ -423,7 +426,7 @@ fn blur_alpha(pm: &mut Pixmap, sigma: f32) {
     let radius = (sigma * 1.35).round().max(1.0) as i32;
     let width = pm.width() as usize;
     let height = pm.height() as usize;
-    let mut alpha: Vec<_> = pm.data().chunks_exact(4).map(|pixel| pixel[3]).collect();
+    let mut alpha: Vec<_> = pm.data().as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
     let mut temporary = vec![0u8; alpha.len()];
     let mut sums = vec![0i32; width];
     for radius in [radius, (radius - 1).max(1)] {
@@ -488,7 +491,7 @@ fn blur_alpha(pm: &mut Pixmap, sigma: f32) {
             }
         }
     }
-    for (pixel, alpha) in pm.data_mut().chunks_exact_mut(4).zip(alpha) {
+    for (pixel, alpha) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
         pixel[3] = alpha;
     }
 }
@@ -524,7 +527,7 @@ fn box_blur_with_scratch(pm: &mut Pixmap, radius: i32, tmp: &mut [u8], sums: &mu
         .zip(tmp.chunks_exact_mut(stride))
     {
         let mut acc = [0i32; 4];
-        for pixel in src[..(r + 1).min(w) * 4].chunks_exact(4) {
+        for pixel in src[..(r + 1).min(w) * 4].as_chunks::<4>().0 {
             for c in 0..4 {
                 acc[c] += pixel[c] as i32;
             }
@@ -562,7 +565,7 @@ fn box_blur_with_scratch(pm: &mut Pixmap, radius: i32, tmp: &mut [u8], sums: &mu
                 }
             }
         } else {
-            for (x, pixel) in dst.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 for c in 0..4 {
                     pixel[c] = div_kernel(acc[c], n, recip);
                 }
@@ -676,14 +679,14 @@ fn tint_alpha(pm: &mut Pixmap, color: Rgba) {
             (a * 255.0).round() as u8,
         ]
     });
-    for px in pm.data_mut().chunks_exact_mut(4) {
-        px.copy_from_slice(&lut[px[3] as usize]);
+    for px in pm.data_mut().as_chunks_mut::<4>().0 {
+        *px = lut[px[3] as usize];
     }
 }
 
 fn invert_alpha(pm: &mut Pixmap) {
     let data = pm.data_mut();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         px[3] = 255u8.saturating_sub(px[3]);
         let a = px[3] as f32 / 255.0;
         px[0] = (px[0] as f32 * a) as u8;
@@ -695,7 +698,7 @@ fn invert_alpha(pm: &mut Pixmap) {
 fn clip_to_alpha(pm: &mut Pixmap, mask: &Pixmap) {
     let m = mask.data();
     let data = pm.data_mut();
-    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+    for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let ma = m[i * 4 + 3] as f32 / 255.0;
         px[0] = (px[0] as f32 * ma) as u8;
         px[1] = (px[1] as f32 * ma) as u8;
@@ -707,12 +710,12 @@ fn clip_to_alpha(pm: &mut Pixmap, mask: &Pixmap) {
 fn blit_over(dst: &mut Pixmap, src: &Pixmap) {
     let s = src.data();
     let d = dst.data_mut();
-    for (di, si) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+    for (di, si) in d.as_chunks_mut::<4>().0.iter_mut().zip(s.as_chunks::<4>().0) {
         if si[3] == 0 {
             continue;
         }
         if si[3] == 255 {
-            di.copy_from_slice(si);
+            *di = *si;
             continue;
         }
         let sa = si[3] as f32 / 255.0;
@@ -736,9 +739,9 @@ fn blit_over(dst: &mut Pixmap, src: &Pixmap) {
 fn blit_under(dst: &mut Pixmap, backdrop: &Pixmap) {
     let b = backdrop.data();
     let d = dst.data_mut();
-    for (si, bi) in d.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
+    for (si, bi) in d.as_chunks_mut::<4>().0.iter_mut().zip(b.as_chunks::<4>().0) {
         if si[3] == 0 {
-            si.copy_from_slice(bi);
+            *si = *bi;
             continue;
         }
         if si[3] == 255 {
@@ -781,8 +784,9 @@ fn morphology(pm: &mut Pixmap, erode: bool, radius: f32) {
     let y1 = (by1 + r as usize).min(h - 1);
     let hy0 = y0.saturating_sub(r as usize);
     let hy1 = (y1 + r as usize).min(h - 1);
-    let horizontal = extremum_axis(&src, w, h, x0, x1, hy0, hy1, r, erode, true);
-    let winners = extremum_axis(&horizontal, w, h, x0, x1, y0, y1, r, erode, false);
+    let spec = ExtremumSpec { w, h, r, erode };
+    let horizontal = extremum_axis(&src, spec, [x0, x1], [hy0, hy1], true);
+    let winners = extremum_axis(&horizontal, spec, [x0, x1], [y0, y1], false);
     let mut out = src.clone();
     for y in y0..=y1 {
         for x in x0..=x1 {
@@ -817,18 +821,24 @@ fn opaque_bounds(src: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize,
     any.then_some((min_x, min_y, max_x, max_y))
 }
 
-fn extremum_axis(
-    src: &[u8],
+#[derive(Clone, Copy)]
+struct ExtremumSpec {
     w: usize,
     h: usize,
-    x0: usize,
-    x1: usize,
-    y0: usize,
-    y1: usize,
     r: i32,
     erode: bool,
+}
+
+fn extremum_axis(
+    src: &[u8],
+    spec: ExtremumSpec,
+    xs: [usize; 2],
+    ys: [usize; 2],
     horizontal: bool,
 ) -> Vec<u8> {
+    let ExtremumSpec { w, .. } = spec;
+    let [x0, x1] = xs;
+    let [y0, y1] = ys;
     let mut out = src.to_vec();
     if horizontal {
         let rows: Vec<(usize, Vec<u8>)> = (y0..=y1)
@@ -836,7 +846,7 @@ fn extremum_axis(
             .map(|y| {
                 let mut row = vec![0u8; (x1 - x0 + 1) * 4];
                 for (n, x) in (x0..=x1).enumerate() {
-                    let px = nearest_extremum(src, w, h, x as i32, y as i32, r, erode, true);
+                    let px = nearest_extremum(src, spec, [x as i32, y as i32], true);
                     row[n * 4..n * 4 + 4].copy_from_slice(&px);
                 }
                 (y, row)
@@ -854,7 +864,7 @@ fn extremum_axis(
             .map(|x| {
                 let mut col = vec![0u8; (y1 - y0 + 1) * 4];
                 for (n, y) in (y0..=y1).enumerate() {
-                    let px = nearest_extremum(src, w, h, x as i32, y as i32, r, erode, false);
+                    let px = nearest_extremum(src, spec, [x as i32, y as i32], false);
                     col[n * 4..n * 4 + 4].copy_from_slice(&px);
                 }
                 (x, col)
@@ -870,16 +880,9 @@ fn extremum_axis(
     out
 }
 
-fn nearest_extremum(
-    src: &[u8],
-    w: usize,
-    h: usize,
-    x: i32,
-    y: i32,
-    r: i32,
-    erode: bool,
-    horizontal: bool,
-) -> [u8; 4] {
+fn nearest_extremum(src: &[u8], spec: ExtremumSpec, pos: [i32; 2], horizontal: bool) -> [u8; 4] {
+    let ExtremumSpec { w, h, r, erode } = spec;
+    let [x, y] = pos;
     let mut best = pixel_at(src, w, h, x, y);
     let mut best_a = best[3];
     for d in 1..=r {
@@ -928,7 +931,7 @@ fn write_erode(dst: &mut [u8], src: &[u8], new_a: u8) {
 
 fn color_matrix(pm: &mut Pixmap, m: &[f32; 20]) {
     let data = pm.data_mut();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = px[3] as f32 / 255.0;
         if a < 1e-6 {
             continue;
@@ -1205,11 +1208,13 @@ pub fn svg_filter(id: &str, stack: &FilterStack, region: [f32; 4]) -> Option<Str
                     "<feOffset in=\"{last}\" dx=\"{dx:.2}\" dy=\"{dy:.2}\" result=\"{a}\"/>\n\
                      <feGaussianBlur in=\"{a}\" stdDeviation=\"{:.3}\" result=\"{b}\"/>\n\
                      <feComposite in=\"{b}\" in2=\"{last}\" operator=\"arithmetic\" k2=\"-1\" k3=\"1\" result=\"{c}\"/>\n\
-                     <feFlood flood-color=\"{}\" flood-opacity=\"{:.3}\"/>\n\
+                     <feFlood flood-color=\"#{:02X}{:02X}{:02X}\" flood-opacity=\"{:.3}\"/>\n\
                      <feComposite in2=\"{c}\" operator=\"in\" result=\"{out}\"/>\n\
                      <feComposite in=\"{out}\" in2=\"{last}\" operator=\"over\" result=\"{out}\"/>\n",
                     blur.max(0.0),
-                    format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b),
+                    color.r,
+                    color.g,
+                    color.b,
                     color.a as f32 / 255.0
                 ));
             }
@@ -1321,13 +1326,66 @@ pub fn export_notes(stack: &FilterStack) -> Vec<String> {
     notes
 }
 
+pub(crate) use appearance::{CompositeOpts, composite_cached};
+/// Scale effect distances for placement or rendering.
+/// `stack` is updated in place; `scale` is the document-to-output size ratio. Returns no value.
+pub fn scale(stack: &mut crate::filter::FilterStack, scale: f32) {
+    use crate::filter::Fx;
+    for effect in &mut stack.items {
+        match effect {
+            Fx::Blur { std } => *std *= scale,
+            Fx::Shadow {
+                dx,
+                dy,
+                blur,
+                spread: extent,
+                ..
+            }
+            | Fx::InnerShadow {
+                dx,
+                dy,
+                blur,
+                choke: extent,
+                ..
+            } => {
+                *extent *= scale;
+                *dx *= scale;
+                *dy *= scale;
+                *blur *= scale;
+            }
+            Fx::OuterGlow { blur, spread, .. }
+            | Fx::InnerGlow {
+                blur,
+                choke: spread,
+                ..
+            } => {
+                *blur *= scale;
+                *spread *= scale;
+            }
+            Fx::Offset { dx, dy } => {
+                *dx *= scale;
+                *dy *= scale;
+            }
+            Fx::Morphology { radius, .. } => *radius *= scale,
+            Fx::Displacement { scale: amount, .. } => *amount *= scale,
+            Fx::AppleGlass(glass) => {
+                glass.edge_width *= scale;
+                glass.blur *= scale;
+                glass.falloff *= scale;
+            }
+            Fx::Turbulence { base, .. } => *base /= scale,
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn solid(r: u8, g: u8, b: u8, a: u8) -> Pixmap {
         let mut pm = Pixmap::new(16, 16).unwrap();
-        for px in pm.data_mut().chunks_exact_mut(4) {
+        for px in pm.data_mut().as_chunks_mut::<4>().0 {
             let af = a as f32 / 255.0;
             px[0] = (r as f32 * af) as u8;
             px[1] = (g as f32 * af) as u8;
@@ -1373,7 +1431,7 @@ mod tests {
         let mut state = 0x719eaf31_u32;
         for (w, h) in [(1, 1), (1, 17), (53, 2), (2, 53), (71, 37)] {
             let mut source = Pixmap::new(w, h).unwrap();
-            for pixel in source.data_mut().chunks_exact_mut(4) {
+            for pixel in source.data_mut().as_chunks_mut::<4>().0 {
                 state = state.wrapping_mul(1664525).wrapping_add(1013904223);
                 let alpha = (state >> 24) as u8;
                 pixel.copy_from_slice(&[
@@ -1464,8 +1522,8 @@ mod tests {
         for (index, value) in source.data_mut().iter_mut().enumerate() {
             *value = index.wrapping_mul(71) as u8;
         }
-        for dx in [-50., -30., -8.5, -0.49, 0., 0.5, 7., 30., 50.] {
-            for dy in [-50., -18., -4.5, 0., 0.5, 18., 50.] {
+        for dx in [-50.0_f32, -30., -8.5, -0.49, 0., 0.5, 7., 30., 50.] {
+            for dy in [-50.0_f32, -18., -4.5, 0., 0.5, 18., 50.] {
                 let mut expected = Pixmap::new(31, 19).unwrap();
                 for y in 0..19 {
                     for x in 0..31 {
@@ -1474,8 +1532,8 @@ mod tests {
                                 source.data(),
                                 31,
                                 19,
-                                x - (dx as f32).round() as i32,
-                                y - (dy as f32).round() as i32,
+                                x - dx.round() as i32,
+                                y - dy.round() as i32,
                                 channel,
                             );
                         }
@@ -1558,7 +1616,7 @@ mod tests {
         };
         apply(&mut pm, &stack);
         let mut shifted = 0i32;
-        for (old, new) in before.chunks_exact(4).zip(pm.data().chunks_exact(4)) {
+        for (old, new) in before.as_chunks::<4>().0.iter().zip(pm.data().as_chunks::<4>().0) {
             if old[3] == 0 {
                 assert_eq!(old, new);
             } else {
@@ -1579,8 +1637,8 @@ mod tests {
         let flat_before = flat.data().to_vec();
         apply(&mut flat, &stack);
         let brighter = flat_before
-            .chunks_exact(4)
-            .zip(flat.data().chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(flat.data().as_chunks::<4>().0)
             .any(|(old, new)| old[3] > 0 && (0..3).any(|c| new[c] > old[c]));
         assert!(brighter, "flat glass showed no highlight");
 
@@ -1701,58 +1759,5 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(px(&pm, 240, 160), [200, 10, 20, 255]);
-    }
-}
-
-pub(crate) use appearance::composite_cached;
-/// Scale effect distances for placement or rendering.
-/// `stack` is updated in place; `scale` is the document-to-output size ratio. Returns no value.
-pub fn scale(stack: &mut crate::filter::FilterStack, scale: f32) {
-    use crate::filter::Fx;
-    for effect in &mut stack.items {
-        match effect {
-            Fx::Blur { std } => *std *= scale,
-            Fx::Shadow {
-                dx,
-                dy,
-                blur,
-                spread: extent,
-                ..
-            }
-            | Fx::InnerShadow {
-                dx,
-                dy,
-                blur,
-                choke: extent,
-                ..
-            } => {
-                *extent *= scale;
-                *dx *= scale;
-                *dy *= scale;
-                *blur *= scale;
-            }
-            Fx::OuterGlow { blur, spread, .. }
-            | Fx::InnerGlow {
-                blur,
-                choke: spread,
-                ..
-            } => {
-                *blur *= scale;
-                *spread *= scale;
-            }
-            Fx::Offset { dx, dy } => {
-                *dx *= scale;
-                *dy *= scale;
-            }
-            Fx::Morphology { radius, .. } => *radius *= scale,
-            Fx::Displacement { scale: amount, .. } => *amount *= scale,
-            Fx::AppleGlass(glass) => {
-                glass.edge_width *= scale;
-                glass.blur *= scale;
-                glass.falloff *= scale;
-            }
-            Fx::Turbulence { base, .. } => *base /= scale,
-            _ => {}
-        }
     }
 }

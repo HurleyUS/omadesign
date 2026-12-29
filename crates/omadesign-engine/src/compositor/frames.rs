@@ -3,35 +3,53 @@
 use super::*;
 use std::collections::HashSet;
 
+#[derive(Clone, Copy)]
+pub(super) struct FrameStyle<'a> {
+    pub(super) transform: Transform,
+    pub(super) opacity: f32,
+    pub(super) blend: tiny_skia::BlendMode,
+    pub(super) mask: Option<&'a tiny_skia::Mask>,
+    pub(super) view: Transform,
+    pub(super) depth: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SceneContext<'a> {
+    pub(super) motion: Option<f32>,
+    pub(super) doc: &'a Document,
+    pub(super) overrides: Option<&'a HashMap<u64, Pose>>,
+    pub(super) sources: &'a HashSet<crate::artwork_mask::MaskSource>,
+}
+
 pub(super) fn draw(
     pm: &mut Pixmap,
     shapes: &[Shape],
-    transform: Transform,
-    opacity: f32,
-    blend: tiny_skia::BlendMode,
-    motion: Option<f32>,
-    doc: &Document,
-    overrides: Option<&HashMap<u64, Pose>>,
-    sources: &HashSet<crate::artwork_mask::MaskSource>,
+    style: FrameStyle<'_>,
+    scene: SceneContext<'_>,
 ) {
-    draw_with_source(
-        pm, shapes, transform, opacity, blend, motion, doc, overrides, None, transform, sources,
-    );
+    draw_with_source(pm, shapes, style, scene, None);
 }
 
 fn draw_with_source(
     pm: &mut Pixmap,
     shapes: &[Shape],
-    transform: Transform,
-    opacity: f32,
-    blend: tiny_skia::BlendMode,
-    motion: Option<f32>,
-    doc: &Document,
-    overrides: Option<&HashMap<u64, Pose>>,
+    style: FrameStyle<'_>,
+    scene: SceneContext<'_>,
     source: Option<u64>,
-    view: Transform,
-    sources: &HashSet<crate::artwork_mask::MaskSource>,
 ) {
+    let FrameStyle {
+        transform,
+        opacity,
+        blend,
+        view,
+        ..
+    } = style;
+    let SceneContext {
+        motion,
+        doc,
+        overrides,
+        sources,
+    } = scene;
     let sources: HashSet<_> = sources
         .iter()
         .filter_map(|s| s.shape)
@@ -105,7 +123,15 @@ fn draw_with_source(
         overrides,
         sources,
     }
-    .draw_children(pm, None, transform, opacity, blend, None, view, 0);
+    .draw_children(
+        pm,
+        None,
+        FrameStyle {
+            mask: None,
+            depth: 0,
+            ..style
+        },
+    );
 }
 
 struct Context<'a> {
@@ -118,17 +144,15 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn draw_children(
-        &self,
-        pm: &mut Pixmap,
-        parent: Option<u64>,
-        transform: Transform,
-        opacity: f32,
-        blend: tiny_skia::BlendMode,
-        mask: Option<&tiny_skia::Mask>,
-        view: Transform,
-        depth: usize,
-    ) {
+    fn draw_children(&self, pm: &mut Pixmap, parent: Option<u64>, style: FrameStyle<'_>) {
+        let FrameStyle {
+            transform,
+            opacity,
+            blend,
+            mask,
+            view,
+            depth,
+        } = style;
         if depth >= 64 {
             return;
         }
@@ -179,11 +203,8 @@ impl Context<'_> {
             if alpha <= 0.0 {
                 continue;
             }
-            if shape.filters.active()
-                && self.draw_local_filter(
-                    pm, shape, transform, opacity, blend, pose, mask, view, depth,
-                )
-            {
+            let shape_style = FrameStyle { mask, ..style };
+            if shape.filters.active() && self.draw_local_filter(pm, shape, shape_style, pose) {
                 continue;
             }
             if mask.is_some()
@@ -199,13 +220,13 @@ impl Context<'_> {
                 self.draw_frame(
                     &mut group,
                     shape,
-                    transform,
-                    1.0,
-                    tiny_skia::BlendMode::SourceOver,
+                    FrameStyle {
+                        opacity: 1.0,
+                        blend: tiny_skia::BlendMode::SourceOver,
+                        mask: None,
+                        ..style
+                    },
                     pose,
-                    None,
-                    view,
-                    depth,
                 );
                 if shape.filters.independent() || shape.fill_opacity < 1. || shape.blend_interior {
                     crate::filter::composite(
@@ -245,25 +266,20 @@ impl Context<'_> {
                     mask,
                 );
             } else {
-                self.draw_frame(
-                    pm, shape, transform, opacity, blend, pose, mask, view, depth,
-                );
+                self.draw_frame(pm, shape, shape_style, pose);
             }
         }
     }
 
-    fn draw_frame(
-        &self,
-        pm: &mut Pixmap,
-        shape: &Shape,
-        transform: Transform,
-        opacity: f32,
-        blend: tiny_skia::BlendMode,
-        mut pose: Pose,
-        mask: Option<&tiny_skia::Mask>,
-        view: Transform,
-        depth: usize,
-    ) {
+    fn draw_frame(&self, pm: &mut Pixmap, shape: &Shape, style: FrameStyle<'_>, mut pose: Pose) {
+        let FrameStyle {
+            transform,
+            opacity,
+            blend,
+            mask,
+            depth,
+            ..
+        } = style;
         // The frame's opacity and effects belong to the whole subtree, once.
         pose.opacity = Some(1.0);
         draw_shape_inner(pm, shape, transform, opacity, blend, pose, mask);
@@ -291,12 +307,12 @@ impl Context<'_> {
         self.draw_children(
             pm,
             Some(shape.id),
-            child_transform,
-            opacity,
-            blend,
-            child_mask.as_ref().or(mask),
-            view,
-            depth + 1,
+            FrameStyle {
+                transform: child_transform,
+                mask: child_mask.as_ref().or(mask),
+                depth: depth + 1,
+                ..style
+            },
         );
     }
 
@@ -354,14 +370,17 @@ impl Context<'_> {
         &self,
         pm: &mut Pixmap,
         shape: &Shape,
-        transform: Transform,
-        opacity: f32,
-        blend: tiny_skia::BlendMode,
+        style: FrameStyle<'_>,
         pose: Pose,
-        mask: Option<&tiny_skia::Mask>,
-        view: Transform,
-        depth: usize,
     ) -> bool {
+        let FrameStyle {
+            transform,
+            opacity,
+            blend,
+            mask,
+            view,
+            depth,
+        } = style;
         let translation = Pt::new(pose.dx, pose.dy);
         let local_pose = Pose {
             dx: 0.,
@@ -407,13 +426,15 @@ impl Context<'_> {
         self.draw_frame(
             &mut pixels,
             shape,
-            local,
-            1.,
-            tiny_skia::BlendMode::SourceOver,
+            FrameStyle {
+                transform: local,
+                opacity: 1.,
+                blend: tiny_skia::BlendMode::SourceOver,
+                mask: None,
+                view: local_view,
+                depth,
+            },
             local_pose,
-            None,
-            local_view,
-            depth,
         );
         let placement = transform.pre_concat(Transform::from_translate(
             bounds.min.x + translation.x,
@@ -465,18 +486,25 @@ pub(super) fn draw_item(
             s
         })
         .collect();
+    let sources = doc.mask_sources();
     draw_with_source(
         pm,
         &shapes,
-        transform.pre_concat(shape_parent_transform(doc, index, id)),
-        1.,
-        tiny_skia::BlendMode::SourceOver,
-        motion,
-        doc,
-        overrides,
+        FrameStyle {
+            transform: transform.pre_concat(shape_parent_transform(doc, index, id)),
+            opacity: 1.,
+            blend: tiny_skia::BlendMode::SourceOver,
+            mask: None,
+            view: transform,
+            depth: 0,
+        },
+        SceneContext {
+            motion,
+            doc,
+            overrides,
+            sources: &sources,
+        },
         Some(root.id),
-        transform,
-        &doc.mask_sources(),
     );
 }
 
@@ -585,6 +613,38 @@ mod tests {
                 "filtered frame changed at {scale}x"
             );
         }
+    }
+
+    #[test]
+    fn filtered_frame_applies_object_mask_on_local_filter_path() {
+        let mut doc = Document::new("Masked filtered frame", 120., 90., 72.);
+        doc.transparent = true;
+        doc.layers = vec![Layer::vector("Frame")];
+        let mut root = rect(20.25, 18.5, 45., 38., Rgba::rgb(220, 30, 80));
+        root.filters
+            .items
+            .push(crate::filter::Fx::Blur { std: 1.25 });
+        root.opacity = 0.6;
+        root.fill_opacity = 0.8;
+        root.mask = Some(
+            crate::document::Pixels::from_rgba(2, 1, vec![255, 255, 255, 255, 90, 90, 90, 255])
+                .unwrap(),
+        );
+        doc.layers[0].kind.shapes_mut().unwrap().push(root.clone());
+        let expected = render_export(&doc, 1).unwrap();
+        let mut child = root.clone();
+        child.id = crate::document::next_id();
+        child.opacity = 1.;
+        child.fill_opacity = 1.;
+        child.filters = Default::default();
+        child.mask = None;
+        child.layout.parent = Some(root.id);
+        root.style.fill = Fill::None;
+        root.layout = crate::layout::FrameLayout::frame();
+        root.layout.clip = false;
+        *doc.layers[0].kind.shapes_mut().unwrap() = vec![root, child];
+        let actual = render_export(&doc, 1).unwrap();
+        assert_eq!(actual.data(), expected.data());
     }
 
     #[test]

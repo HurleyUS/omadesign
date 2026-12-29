@@ -17,7 +17,7 @@ pub(super) struct Destinations {
     committed: bool,
 }
 fn identity(stat: &fs::Stat) -> (u64, u64) {
-    (stat.st_dev as u64, stat.st_ino as u64)
+    (stat.st_dev, stat.st_ino)
 }
 fn at_identity(dir: &File, name: &str) -> Option<(u64, u64)> {
     fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)

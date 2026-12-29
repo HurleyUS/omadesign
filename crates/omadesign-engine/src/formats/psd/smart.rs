@@ -632,8 +632,8 @@ fn apply_filters(mut source: Pixels, smart: &SmartObject) -> Result<Pixels, Stri
         let a = source.samples()?;
         let b = filtered.samples()?;
         let samples =
-            storage::collect(a.chunks_exact(4).zip(b.chunks_exact(4)).flat_map(|(a, b)| {
-                let mut b: [f32; 4] = b.try_into().unwrap();
+            storage::collect(a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).flat_map(|(a, b)| {
+                let mut b: [f32; 4] = *b;
                 if filter.blend != Blend::Normal {
                     let mixed = crate::deep_color::blend_pixel(
                         [a[0], a[1], a[2], 1.],
@@ -686,8 +686,9 @@ fn inverse_projective(quad: [f64; 8]) -> Result<[f64; 8], String> {
                 continue;
             }
             let factor = equations[row][col];
-            for k in col..9 {
-                equations[row][k] -= factor * equations[col][k];
+            let pivot = equations[col];
+            for (dst, &src) in equations[row][col..9].iter_mut().zip(&pivot[col..9]) {
+                *dst -= factor * src;
             }
         }
     }
@@ -721,7 +722,7 @@ fn placed_pixels(source: &Pixels, quad: [f64; 8]) -> Result<(Pixels, Pt), String
     let count = storage::count(w, h, 4)?;
     let m = inverse_projective(quad)?;
     let mut samples = crate::resources::global().allocate_now::<f32, _>(count, &storage::check)?;
-    for (i, p) in samples.as_mut_slice().chunks_exact_mut(4).enumerate() {
+    for (i, p) in samples.as_mut_slice().as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = left + (i % w as usize) as f64 + 0.5;
         let y = top + (i / w as usize) as f64 + 0.5;
         let div = m[6] * x + m[7] * y + 1.;
@@ -860,7 +861,7 @@ pub fn replace_source(
     prepared.layers[index].psd_smart = Some(smart.clone());
     let mut command = refresh(&prepared, index, smart)?;
     if let Cmd::SetSmartLayer { before: old, .. } = &mut command {
-        *old = Box::new(before.clone());
+        **old = before.clone();
     }
     Ok(Cmd::Batch(vec![
         Cmd::SetSources {
@@ -974,17 +975,14 @@ fn write_unicode(out: &mut Vec<u8>, value: &str) {
     }
 }
 
+type LinkBlocks = (
+    Arc<crate::resources::Allocation<u8>>,
+    Arc<crate::resources::Allocation<u8>>,
+);
+
 /// Encode retained originals without an unadmitted full-source intermediate copy.
 /// Args: document with validated source references. Returns admitted embedded and external Photoshop link blocks.
-pub(super) fn write_links(
-    doc: &Document,
-) -> Result<
-    (
-        Arc<crate::resources::Allocation<u8>>,
-        Arc<crate::resources::Allocation<u8>>,
-    ),
-    String,
-> {
+pub(super) fn write_links(doc: &Document) -> Result<LinkBlocks, String> {
     let mut embedded = storage::Builder::new()?;
     let mut external = storage::Builder::new()?;
     let mut used = std::collections::HashMap::new();
@@ -1265,7 +1263,7 @@ mod tests {
             original.bytes()
         );
         if let LayerKind::Raster { origin, .. } = &mut doc.layers[0].kind {
-            *origin = *origin + Pt::new(2., 3.);
+            *origin += Pt::new(2., 3.);
         }
         let expected = doc.layers[0]
             .psd_smart
@@ -1481,7 +1479,7 @@ mod tests {
         let mut source = source_document(&doc, 0).unwrap();
         let pixels = source.layers[0].kind.pixels_mut().unwrap();
         let mut values = pixels.copy_samples(&storage::check).unwrap();
-        for p in values.as_mut_slice().chunks_exact_mut(4) {
+        for p in values.as_mut_slice().as_chunks_mut::<4>().0 {
             p[0] = 0.875;
         }
         pixels.set_sample_allocation(Arc::new(values)).unwrap();

@@ -193,7 +193,7 @@ impl Pixels {
             return Err("Mask dimensions do not match pixels".into());
         }
         let mut samples = self.copy_samples(&storage::check)?;
-        for (i, p) in samples.as_mut_slice().chunks_exact_mut(4).enumerate() {
+        for (i, p) in samples.as_mut_slice().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let m = mask.sample(i);
             p[3] *= ((m[0] * 0.2126 + m[1] * 0.7152 + m[2] * 0.0722) * m[3]).clamp(0., 1.);
         }
@@ -283,8 +283,8 @@ pub(crate) mod sample_bytes {
                 let mut encoder = zstd::stream::write::Encoder::new(base64, 3)?;
                 for chunk in self.samples.chunks(1024) {
                     let mut bytes = [0u8; 4096];
-                    for (value, dst) in chunk.iter().zip(bytes.chunks_exact_mut(4)) {
-                        dst.copy_from_slice(&value.to_le_bytes());
+                    for (value, dst) in chunk.iter().zip(bytes.as_chunks_mut::<4>().0) {
+                        *dst = value.to_le_bytes();
                     }
                     encoder.write_all(&bytes[..chunk.len() * 4])?;
                 }
@@ -315,6 +315,108 @@ pub(crate) mod sample_bytes {
         }
         Ok(output)
     }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<Allocation<f32>>, D::Error> {
+        struct Samples;
+        impl<'de> serde::de::Visitor<'de> for Samples {
+            type Value = Arc<Allocation<f32>>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a base64 sample string")
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                decode(text)
+            }
+        }
+        deserializer.deserialize_str(Samples)
+    }
+    fn decode<E: serde::de::Error>(text: &str) -> Result<Arc<Allocation<f32>>, E> {
+        let _window = resources::global()
+            .reserve_now(128 * 1024 * 1024, &storage::check)
+            .map_err(serde::de::Error::custom)?;
+        let limit = resources::global().usage().1.min(isize::MAX as u64);
+        let count = read_samples::<E>(text, limit, |_| Ok(()))?;
+        decode_sized(text, count, limit)
+    }
+
+    fn decode_sized<E: serde::de::Error>(
+        text: &str,
+        count: usize,
+        limit: u64,
+    ) -> Result<Arc<Allocation<f32>>, E> {
+        let mut samples =
+            storage::Builder::with_capacity(count).map_err(serde::de::Error::custom)?;
+        let actual = read_samples::<E>(text, limit, |part| {
+            if samples
+                .len()
+                .checked_add(part.len())
+                .is_none_or(|end| end > count)
+            {
+                return Err("Native samples changed during decoding".into());
+            }
+            samples.extend(part)
+        })?;
+        if actual != count || samples.len() != count {
+            return Err(serde::de::Error::custom(
+                "Native samples changed during decoding",
+            ));
+        }
+        samples.finish().map_err(serde::de::Error::custom)
+    }
+
+    fn read_samples<E: serde::de::Error>(
+        text: &str,
+        limit: u64,
+        mut accept: impl FnMut(&[f32]) -> Result<(), String>,
+    ) -> Result<usize, E> {
+        let base64 = base64::read::DecoderReader::new(
+            text.as_bytes(),
+            &base64::engine::general_purpose::STANDARD,
+        );
+        let mut decoder =
+            zstd::stream::read::Decoder::new(base64).map_err(serde::de::Error::custom)?;
+        decoder
+            .window_log_max(27)
+            .map_err(serde::de::Error::custom)?;
+        let mut bytes = [0u8; 16384];
+        let mut carried = 0;
+        let mut count = 0usize;
+        loop {
+            let read = decoder
+                .read(&mut bytes[carried..])
+                .map_err(serde::de::Error::custom)?;
+            if read == 0 {
+                if carried != 0 {
+                    return Err(serde::de::Error::custom("Truncated native sample"));
+                }
+                break;
+            }
+            let length = carried + read;
+            let complete = length / 4 * 4;
+            count = count
+                .checked_add(complete / 4)
+                .ok_or_else(|| E::custom("Native sample count overflows"))?;
+            if count
+                .checked_mul(4)
+                .is_none_or(|bytes| bytes as u64 > limit)
+            {
+                return Err(E::custom("Native samples exceed the shared pixel budget"));
+            }
+            let mut values = [0f32; 4096];
+            for (dst, src) in values.iter_mut().zip(bytes[..complete].as_chunks::<4>().0) {
+                *dst = f32::from_le_bytes(*src);
+                if !dst.is_finite() {
+                    return Err(serde::de::Error::custom("Nonfinite native sample"));
+                }
+            }
+            accept(&values[..complete / 4]).map_err(serde::de::Error::custom)?;
+            carried = length - complete;
+            bytes.copy_within(complete..length, 0);
+        }
+        drop(decoder);
+        Ok(count)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -449,8 +551,8 @@ pub(crate) mod sample_bytes {
             let mut reference = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
             for chunk in values.chunks(1024) {
                 let mut bytes = [0u8; 4096];
-                for (value, target) in chunk.iter().zip(bytes.chunks_exact_mut(4)) {
-                    target.copy_from_slice(&value.to_le_bytes());
+                for (value, target) in chunk.iter().zip(bytes.as_chunks_mut::<4>().0) {
+                    *target = value.to_le_bytes();
                 }
                 reference.write_all(&bytes[..chunk.len() * 4]).unwrap();
             }
@@ -505,111 +607,7 @@ pub(crate) mod sample_bytes {
             }
         }
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Arc<Allocation<f32>>, D::Error> {
-        struct Samples;
-        impl<'de> serde::de::Visitor<'de> for Samples {
-            type Value = Arc<Allocation<f32>>;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a base64 sample string")
-            }
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
-                decode(text)
-            }
-        }
-        deserializer.deserialize_str(Samples)
-    }
-    fn decode<E: serde::de::Error>(text: &str) -> Result<Arc<Allocation<f32>>, E> {
-        let _window = resources::global()
-            .reserve_now(128 * 1024 * 1024, &storage::check)
-            .map_err(serde::de::Error::custom)?;
-        let limit = resources::global().usage().1.min(isize::MAX as u64);
-        let count = read_samples::<E>(text, limit, |_| Ok(()))?;
-        decode_sized(text, count, limit)
-    }
-
-    fn decode_sized<E: serde::de::Error>(
-        text: &str,
-        count: usize,
-        limit: u64,
-    ) -> Result<Arc<Allocation<f32>>, E> {
-        let mut samples =
-            storage::Builder::with_capacity(count).map_err(serde::de::Error::custom)?;
-        let actual = read_samples::<E>(text, limit, |part| {
-            if samples
-                .len()
-                .checked_add(part.len())
-                .is_none_or(|end| end > count)
-            {
-                return Err("Native samples changed during decoding".into());
-            }
-            samples.extend(part)
-        })?;
-        if actual != count || samples.len() != count {
-            return Err(serde::de::Error::custom(
-                "Native samples changed during decoding",
-            ));
-        }
-        samples.finish().map_err(serde::de::Error::custom)
-    }
-
-    fn read_samples<E: serde::de::Error>(
-        text: &str,
-        limit: u64,
-        mut accept: impl FnMut(&[f32]) -> Result<(), String>,
-    ) -> Result<usize, E> {
-        let base64 = base64::read::DecoderReader::new(
-            text.as_bytes(),
-            &base64::engine::general_purpose::STANDARD,
-        );
-        let mut decoder =
-            zstd::stream::read::Decoder::new(base64).map_err(serde::de::Error::custom)?;
-        decoder
-            .window_log_max(27)
-            .map_err(serde::de::Error::custom)?;
-        let mut bytes = [0u8; 16384];
-        let mut carried = 0;
-        let mut count = 0usize;
-        loop {
-            let read = decoder
-                .read(&mut bytes[carried..])
-                .map_err(serde::de::Error::custom)?;
-            if read == 0 {
-                if carried != 0 {
-                    return Err(serde::de::Error::custom("Truncated native sample"));
-                }
-                break;
-            }
-            let length = carried + read;
-            let complete = length / 4 * 4;
-            count = count
-                .checked_add(complete / 4)
-                .ok_or_else(|| E::custom("Native sample count overflows"))?;
-            if count
-                .checked_mul(4)
-                .is_none_or(|bytes| bytes as u64 > limit)
-            {
-                return Err(E::custom("Native samples exceed the shared pixel budget"));
-            }
-            let mut values = [0f32; 4096];
-            for (dst, src) in values.iter_mut().zip(bytes[..complete].chunks_exact(4)) {
-                *dst = f32::from_le_bytes(src.try_into().unwrap());
-                if !dst.is_finite() {
-                    return Err(serde::de::Error::custom("Nonfinite native sample"));
-                }
-            }
-            accept(&values[..complete / 4]).map_err(serde::de::Error::custom)?;
-            carried = length - complete;
-            bytes.copy_within(complete..length, 0);
-        }
-        drop(decoder);
-        Ok(count)
-    }
 }
-
-#[cfg(test)]
-mod tests;
 
 impl Pixels {
     /// Pad or crop a native grid without resampling.
@@ -641,11 +639,10 @@ impl Pixels {
             self.native.as_ref().map_or(Depth::U8, |n| n.depth),
             Arc::new(out),
         )?;
-        if let Some(native) = &self.native {
-            if !native.icc_profile.is_empty() {
+        if let Some(native) = &self.native
+            && !native.icc_profile.is_empty() {
                 pixels.assign_rgb_profile(native.icc_profile.to_vec(), native.intent)?;
             }
-        }
         Ok(pixels)
     }
 
@@ -725,11 +722,10 @@ impl Pixels {
             self.native.as_ref().map_or(Depth::U8, |n| n.depth),
             samples,
         )?;
-        if let Some(native) = &self.native {
-            if !native.icc_profile.is_empty() {
+        if let Some(native) = &self.native
+            && !native.icc_profile.is_empty() {
                 out.assign_rgb_profile(native.icc_profile.to_vec(), native.intent)?;
             }
-        }
         Ok(out)
     }
 }
@@ -842,3 +838,6 @@ pub fn conform_to_document(pixels: &Pixels, color: &cms::DocumentColor) -> Resul
     }
     pixels.in_document_color(color)
 }
+
+#[cfg(test)]
+mod tests;

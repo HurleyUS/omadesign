@@ -188,16 +188,14 @@ fn composite_ready(
     if !doc.transparent {
         out.as_mut_slice().fill(1.);
     }
-    render(
+    let ctx = RenderContext {
         doc,
-        None,
-        out.as_mut_slice().as_chunks_mut::<4>().0,
         w,
         h,
         scale,
-        0,
         cancel,
-    )?;
+    };
+    render(ctx, None, out.as_mut_slice().as_chunks_mut::<4>().0, 0)?;
     let mut pixels =
         Pixels::from_sample_allocation_checked(w, h, Depth::F32, std::sync::Arc::new(out), cancel)?;
     if !doc.color.icc_profile.is_empty() {
@@ -206,16 +204,22 @@ fn composite_ready(
     cancel.check()?;
     Ok(pixels)
 }
-fn render(
-    doc: &Document,
-    parent: Option<u64>,
-    out: &mut [[f32; 4]],
+#[derive(Clone, Copy)]
+struct RenderContext<'a> {
+    doc: &'a Document,
     w: u32,
     h: u32,
     scale: f32,
+    cancel: &'a dyn crate::resources::CancellationCheck,
+}
+
+fn render(
+    ctx: RenderContext<'_>,
+    parent: Option<u64>,
+    out: &mut [[f32; 4]],
     depth: usize,
-    cancel: &dyn crate::resources::CancellationCheck,
 ) -> Result<(), String> {
+    let RenderContext { doc, cancel, .. } = ctx;
     cancel.check()?;
     if depth >= 64 {
         return Err("Native composite group depth exceeds limit".into());
@@ -233,9 +237,9 @@ fn render(
         let layer = &doc.layers[siblings[start]];
         if layer.visible {
             if end > start + 1 {
-                render_clipped(doc, &siblings[start..end], out, w, h, scale, depth, cancel)?;
+                render_clipped(ctx, &siblings[start..end], out, depth)?;
             } else {
-                render_layer(doc, layer, out, w, h, scale, depth, cancel)?;
+                render_layer(ctx, layer, out, depth)?;
             }
         }
         start = end;
@@ -244,15 +248,18 @@ fn render(
 }
 
 fn render_layer(
-    doc: &Document,
+    ctx: RenderContext<'_>,
     layer: &Layer,
     out: &mut [[f32; 4]],
-    w: u32,
-    h: u32,
-    scale: f32,
     depth: usize,
-    cancel: &dyn crate::resources::CancellationCheck,
 ) -> Result<(), String> {
+    let RenderContext {
+        doc,
+        w,
+        h,
+        scale,
+        cancel,
+    } = ctx;
     cancel.check()?;
     if layer.opacity <= 0. {
         return Ok(());
@@ -267,16 +274,7 @@ fn render_layer(
         } else {
             crate::resources::global().allocate_now::<[f32; 4], _>(out.len(), cancel)?
         };
-        render(
-            doc,
-            Some(layer.id),
-            temp.as_mut_slice(),
-            w,
-            h,
-            scale,
-            depth + 1,
-            cancel,
-        )?;
+        render(ctx, Some(layer.id), temp.as_mut_slice(), depth + 1)?;
         if layer.filters.active() {
             let coverage = |i: usize| mask(layer, grid_point(i, w, scale, 0.), None);
             return blend_effected(doc, layer, temp.as_mut_slice(), out, w, h, scale, &coverage, cancel);
@@ -286,8 +284,8 @@ fn render_layer(
                 cancel.check()?;
             }
             let p = Pt::new(
-                (i % w as usize) as f32 / scale as f32,
-                (i / w as usize) as f32 / scale as f32,
+                (i % w as usize) as f32 / scale,
+                (i / w as usize) as f32 / scale,
             );
             let amount = layer.opacity * layer.fill_opacity * mask(layer, p, None);
             if pass {
@@ -337,8 +335,8 @@ fn render_layer(
                 cancel.check()?;
             }
             let p = Pt::new(
-                (i % w as usize) as f32 / scale as f32 + 0.5 / scale as f32,
-                (i / w as usize) as f32 / scale as f32 + 0.5 / scale as f32,
+                (i % w as usize) as f32 / scale + 0.5 / scale,
+                (i / w as usize) as f32 / scale + 0.5 / scale,
             );
             let mut local = tiny_skia::Point::from_xy(p.x, p.y);
             inv.map_point(&mut local);
@@ -357,15 +355,18 @@ fn render_layer(
 }
 
 fn render_clipped(
-    doc: &Document,
+    ctx: RenderContext<'_>,
     stack: &[usize],
     out: &mut [[f32; 4]],
-    w: u32,
-    h: u32,
-    scale: f32,
     depth: usize,
-    cancel: &dyn crate::resources::CancellationCheck,
 ) -> Result<(), String> {
+    let RenderContext {
+        doc,
+        w,
+        h,
+        scale,
+        cancel,
+    } = ctx;
     let base = &doc.layers[stack[0]];
     if base.opacity <= 0. {
         return Ok(());
@@ -378,16 +379,7 @@ fn render_clipped(
     normalized.blend = Blend::Normal;
     normalized.pass_through = false;
     let mut pixels = crate::resources::global().allocate_now::<[f32; 4], _>(out.len(), cancel)?;
-    render_layer(
-        doc,
-        &normalized,
-        pixels.as_mut_slice(),
-        w,
-        h,
-        scale,
-        depth,
-        cancel,
-    )?;
+    render_layer(ctx, &normalized, pixels.as_mut_slice(), depth)?;
     let original = if base.pass_through && base.is_group && !base.filters.active() {
         Some(crate::resources::global().copy_now(pixels.as_slice(), cancel)?)
     } else {
@@ -404,16 +396,7 @@ fn render_clipped(
         let mut normalized = layer.clone();
         normalized.blend = Blend::Normal;
         normalized.pass_through = false;
-        render_layer(
-            doc,
-            &normalized,
-            source.as_mut_slice(),
-            w,
-            h,
-            scale,
-            depth,
-            cancel,
-        )?;
+        render_layer(ctx, &normalized, source.as_mut_slice(), depth)?;
         for (i, (pixel, src)) in pixels
             .as_mut_slice()
             .iter_mut()
@@ -429,7 +412,7 @@ fn render_clipped(
     let amount = base.opacity * base.fill_opacity;
     if let Some(original) = original {
         let before = crate::resources::global().copy_now(out, cancel)?;
-        render_layer(doc, base, out, w, h, scale, depth, cancel)?;
+        render_layer(ctx, base, out, depth)?;
         for (i, ((dst, src), plain)) in out
             .iter_mut()
             .zip(pixels.iter().copied())
@@ -577,7 +560,7 @@ fn composite_cmyk(
             let source = source.in_document_color(&doc.color)?;
             let native = source.native.as_ref().ok_or("Missing CMYK samples")?;
             let authored = native.cmyk.as_ref().ok_or("Missing CMYK inks")?;
-            let values = super::storage::collect(authored.chunks_exact(5).flat_map(|p| {
+            let values = super::storage::collect(authored.as_chunks::<5>().0.iter().flat_map(|p| {
                 let v = 1. - p[component];
                 [v, v, v, p[4]]
             }))?;
@@ -597,7 +580,7 @@ fn composite_cmyk(
             .as_mut()
             .unwrap()
             .as_mut_slice()
-            .chunks_exact_mut(5)
+            .as_chunks_mut::<5>().0.iter_mut()
             .enumerate()
         {
             let value = result.sample(i);
@@ -737,7 +720,7 @@ fn to_pixmap(
     pick: impl Fn([f32; 4]) -> [f32; 4],
 ) -> Result<tiny_skia::Pixmap, String> {
     let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("Invalid effect working size")?;
-    for (dst, src) in pm.data_mut().chunks_exact_mut(4).zip(content) {
+    for (dst, src) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(content) {
         let p = pick(*src).map(|c| c.clamp(0., 1.));
         for c in 0..3 {
             dst[c] = (p[c] * p[3] * 255.).round() as u8;
@@ -805,7 +788,7 @@ fn render_layer_rgba8(
         .ok_or("Invalid layer raster")?
         .in_document_color(&color)?
         .samples()?;
-    for (i, (dst, src)) in out.iter_mut().zip(rendered.chunks_exact(4)).enumerate() {
+    for (i, (dst, src)) in out.iter_mut().zip(rendered.as_chunks::<4>().0).enumerate() {
         if i % 4096 == 0 {
             cancel.check()?;
         }

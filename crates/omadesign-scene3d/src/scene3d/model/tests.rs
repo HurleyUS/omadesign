@@ -14,7 +14,7 @@ fn png() -> Vec<u8> {
     bytes.into_inner()
 }
 fn view(bin: &mut Vec<u8>, views: &mut Vec<Value>, bytes: &[u8]) -> usize {
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let index = views.len();
@@ -105,7 +105,7 @@ fn binary_glb_matches_gltf_and_checks_container_length() {
     while json.len() % 4 != 0 {
         json.push(b' ');
     }
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let total = 12 + 8 + json.len() + 8 + bin.len();

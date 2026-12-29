@@ -70,7 +70,7 @@ fn transform_components(samples: &[f32], model: Model, profile: &[u8], to_displa
     let output = if to_display {3} else {native};
     let input_stride = input + usize::from(alpha);
     let output_stride = output + usize::from(alpha);
-    if samples.len() % input_stride != 0 || samples.iter().any(|v| !v.is_finite()) || intent > 3 {return Err("Invalid ICC samples or rendering intent".into());}
+    if !samples.len().is_multiple_of(input_stride) || samples.iter().any(|v| !v.is_finite()) || intent > 3 {return Err("Invalid ICC samples or rendering intent".into());}
     let count = (samples.len() / input_stride).checked_mul(output_stride).ok_or("ICC output dimensions overflow")?;
     let mut converted = resources::global().allocate_now::<f32,_>(count, &storage::check)?;
     if profile.is_empty() {

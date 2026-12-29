@@ -83,8 +83,7 @@ pub(super) fn adjustments(run: &TypeRun, layout: &Layout, from: usize) -> BTreeM
         if optical
             && !character.line_start
             && let Some((left, left_character)) = previous
-        {
-            if left_character.node == *node
+            && left_character.node == *node
                 && left_character.chunk == *chunk
                 && left_character.rtl == character.rtl
             {
@@ -119,7 +118,6 @@ pub(super) fn adjustments(run: &TypeRun, layout: &Layout, from: usize) -> BTreeM
                     }
                 }
             }
-        }
         previous = Some((glyphs, character));
     }
     result

@@ -612,7 +612,7 @@ where
     }
     let p = settings.values;
     let out = match settings.kind {
-        Kind::GaussianBlur => blur(&src, w, h, p[0], cancel)?,
+        Kind::GaussianBlur => blur(src, w, h, p[0], cancel)?,
         Kind::FeatherAlpha => {
             let blurred = blur(src, w, h, p[0], cancel)?;
             src.par_iter()
@@ -629,25 +629,25 @@ where
                 .admit_with(cancel)?
         }
         Kind::GrowAlpha | Kind::ShrinkAlpha => morphology(
-            &src,
+            src,
             w,
             h,
             p[0].round().clamp(1.0, 32.0) as i32,
             settings.kind == Kind::GrowAlpha,
             cancel,
         )?,
-        Kind::MotionBlur => motion_blur(&src, w, h, p[0], p[1], cancel)?,
+        Kind::MotionBlur => motion_blur(src, w, h, p[0], p[1], cancel)?,
         Kind::Sharpen | Kind::UnsharpMask => sharpen(src, w, h, settings, cancel)?,
-        Kind::EdgeDetect | Kind::Emboss => convolution(&src, w, h, settings, cancel)?,
+        Kind::EdgeDetect | Kind::Emboss => convolution(src, w, h, settings, cancel)?,
         Kind::Pixelate | Kind::Halftone => pixelate(
-            &src,
+            src,
             w,
             h,
             p[0].round().max(1.0) as u32,
             settings.kind == Kind::Halftone,
             cancel,
         )?,
-        Kind::Swirl | Kind::Ripple => distort(&src, w, h, settings, cancel)?,
+        Kind::Swirl | Kind::Ripple => distort(src, w, h, settings, cancel)?,
         _ => src
             .par_iter()
             .enumerate()
@@ -791,22 +791,22 @@ fn point_pixel(c: &[f32; 4], w: u32, h: u32, settings: &Settings, i: usize) -> [
         Kind::AlphaThreshold => v[3] = if c[3] >= p[0] && c[3] > 0.0 { 1.0 } else { 0.0 },
         Kind::Noise => {
             let n = (hash(i as u32) as f32 / u32::MAX as f32 - 0.5) * p[0];
-            for ch in 0..3 {
-                v[ch] += n;
+            for ch in &mut v[..3] {
+                *ch += n;
             }
         }
         Kind::Vignette => {
             let x = ((i % w as usize) as f32 + 0.5) / w as f32 * 2.0 - 1.0;
             let y = ((i / w as usize) as f32 + 0.5) / h as f32 * 2.0 - 1.0;
             let amount = smooth(p[1], 1.4143, (x * x + y * y).sqrt()) * p[0];
-            for ch in 0..3 {
-                v[ch] *= 1.0 - amount;
+            for ch in &mut v[..3] {
+                *ch *= 1.0 - amount;
             }
         }
         Kind::Solarize => {
-            for ch in 0..3 {
-                if c[ch] > p[0] {
-                    v[ch] = 1.0 - c[ch];
+            for (dst, &src) in v[..3].iter_mut().zip(&c[..3]) {
+                if src > p[0] {
+                    *dst = 1.0 - src;
                 }
             }
         }
@@ -826,7 +826,7 @@ where
 {
     let p = settings.values;
     let blurred = blur(
-        &src,
+        src,
         w,
         h,
         if settings.kind == Kind::Sharpen {
@@ -900,8 +900,9 @@ fn hsv_to_rgb(c: [f32; 3]) -> [f32; 3] {
 fn premul<const C: usize>(c: [f32; C]) -> [f32; C] {
     let mut out = c;
     if C > 1 {
-        for ch in 0..C - 1 {
-            out[ch] *= c[C - 1];
+        let a = c[C - 1];
+        for ch in &mut out[..C - 1] {
+            *ch *= a;
         }
     }
     out
@@ -909,12 +910,9 @@ fn premul<const C: usize>(c: [f32; C]) -> [f32; C] {
 fn unpremul<const C: usize>(c: [f32; C]) -> [f32; C] {
     let mut out = c;
     if C > 1 {
-        for ch in 0..C - 1 {
-            out[ch] = if c[C - 1] > 0.00001 {
-                c[ch] / c[C - 1]
-            } else {
-                0.
-            };
+        let a = c[C - 1];
+        for (dst, &src) in out[..C - 1].iter_mut().zip(&c[..C - 1]) {
+            *dst = if a > 0.00001 { src / a } else { 0. };
         }
     }
     out
@@ -1165,11 +1163,12 @@ where
                     }
                 }
             }
-            for ch in 0..if C == 1 { 1 } else { C - 1 } {
-                v[ch] = if s.kind == Kind::Emboss {
-                    0.5 + v[ch] * s.values[0]
+            let active = if C == 1 { 1 } else { C - 1 };
+            for ch in &mut v[..active] {
+                *ch = if s.kind == Kind::Emboss {
+                    0.5 + *ch * s.values[0]
                 } else {
-                    v[ch].abs() * s.values[0]
+                    ch.abs() * s.values[0]
                 };
             }
             v
@@ -1205,8 +1204,8 @@ where
                     n += 1;
                 }
             }
-            for ch in 0..C {
-                sum[ch] /= n as f32;
+            for ch in &mut sum {
+                *ch /= n as f32;
             }
             unpremul(sum)
         })
@@ -1234,9 +1233,8 @@ where
             let v = smooth(radius - 0.5, radius + 0.5, (dx * dx + dy * dy).sqrt());
             {
                 let mut out = *c;
-                for ch in 0..if C == 1 { 1 } else { C - 1 } {
-                    out[ch] = v;
-                }
+                let active = if C == 1 { 1 } else { C - 1 };
+                out[..active].fill(v);
                 out
             }
         })
@@ -1321,7 +1319,7 @@ mod tests {
         let mut s = Settings::new(Kind::GaussianBlur);
         s.values[0] = 2.0;
         let out = apply(&source, 3, 1, &s, None).unwrap();
-        for p in out.chunks_exact(4) {
+        for p in out.as_chunks::<4>().0 {
             if p[3] > 0 {
                 assert_eq!(p[0], 255);
                 assert_eq!(p[1], 0);

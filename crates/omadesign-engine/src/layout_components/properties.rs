@@ -52,11 +52,10 @@ pub fn component_ancestor(doc: &Document, layer: usize, id: u64) -> Option<u64> 
         let shape = doc.find_shape(layer, id)?;
         match shape.layout.component {
             Some(ComponentBinding::Main { .. }) => return Some(id),
-            Some(ComponentBinding::Instance { .. }) => {
-                if instance.is_none() {
+            Some(ComponentBinding::Instance { .. })
+                if instance.is_none() => {
                     instance = Some(id);
                 }
-            }
             _ => {}
         }
         current = shape.layout.parent;
@@ -210,14 +209,12 @@ pub fn expose_property(
                 slots,
                 ..
             }) = &mut shape.layout.component
-            {
-                if *f == family {
+                && *f == family {
                     properties.push(property.clone());
                     if shape.id == root {
                         slots.insert(object, slot);
                     }
                 }
-            }
         }
     }
     Ok(id)
@@ -303,11 +300,10 @@ pub fn set_property(
     if let PropertyValue::Variant(main) = value {
         return swap_variant(doc, layer, target, main).map(|_| ());
     }
-    if let PropertyValue::Opacity(v) = &value {
-        if !v.is_finite() || !(0.0..=1.0).contains(v) {
+    if let PropertyValue::Opacity(v) = &value
+        && (!v.is_finite() || !(0.0..=1.0).contains(v)) {
             return Err("Opacity must be between 0 and 1".into());
         }
-    }
     let shape = doc.find_shape_mut(layer, target).unwrap();
     match value {
         PropertyValue::Text(content) => {
@@ -333,6 +329,43 @@ pub fn property_object(doc: &Document, layer: usize, root: u64, id: u64) -> Resu
         .find(|p| p.id == id)
         .ok_or("The named property no longer exists")?;
     target(doc, layer, root, &property)
+}
+
+/// Validate bounded named-property metadata without deleting a missing binding.
+/// Args: decoded document. Returns readable malformed-metadata errors.
+#[doc(hidden)]
+pub fn validate_properties(doc: &Document) -> Result<(), String> {
+    for shape in doc.layers.iter().filter_map(|l| l.kind.shapes()).flatten() {
+        if let Some(ComponentBinding::Instance { nodes, .. }) = &shape.layout.component
+            && nodes
+                .iter()
+                .any(|node| node.baseline.layout.component.is_some())
+        {
+            return Err("Instance baselines cannot contain component bindings".into());
+        }
+        let Some(ComponentBinding::Main { properties, .. }) = &shape.layout.component else {
+            continue;
+        };
+        if properties.len() > 256 {
+            return Err("A component can expose at most 256 properties".into());
+        }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        let mut fields = HashSet::new();
+        for p in properties {
+            if p.name.trim().is_empty()
+                || p.name.chars().count() > 120
+                || !ids.insert(p.id)
+                || !names.insert(&p.name)
+                || !fields.insert((p.slot, p.kind as u8))
+            {
+                return Err(
+                    "Component properties need unique IDs, names and valid field bindings".into(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -505,41 +538,4 @@ mod tests {
         );
         assert!(doc.find_shape(0, label).is_some());
     }
-}
-
-/// Validate bounded named-property metadata without deleting a missing binding.
-/// Args: decoded document. Returns readable malformed-metadata errors.
-#[doc(hidden)]
-pub fn validate_properties(doc: &Document) -> Result<(), String> {
-    for shape in doc.layers.iter().filter_map(|l| l.kind.shapes()).flatten() {
-        if let Some(ComponentBinding::Instance { nodes, .. }) = &shape.layout.component
-            && nodes
-                .iter()
-                .any(|node| node.baseline.layout.component.is_some())
-        {
-            return Err("Instance baselines cannot contain component bindings".into());
-        }
-        let Some(ComponentBinding::Main { properties, .. }) = &shape.layout.component else {
-            continue;
-        };
-        if properties.len() > 256 {
-            return Err("A component can expose at most 256 properties".into());
-        }
-        let mut ids = HashSet::new();
-        let mut names = HashSet::new();
-        let mut fields = HashSet::new();
-        for p in properties {
-            if p.name.trim().is_empty()
-                || p.name.chars().count() > 120
-                || !ids.insert(p.id)
-                || !names.insert(&p.name)
-                || !fields.insert((p.slot, p.kind as u8))
-            {
-                return Err(
-                    "Component properties need unique IDs, names and valid field bindings".into(),
-                );
-            }
-        }
-    }
-    Ok(())
 }

@@ -1,9 +1,8 @@
 //! Scalar filters keep original coverage and blend the selection only after filtering.
 use super::Plane;
-use crate::{
-    deep_color::storage,
-    resources::{self, CancellationCheck},
-};
+#[cfg(test)]
+use crate::deep_color::storage;
+use crate::resources::{self, CancellationCheck};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -309,14 +308,10 @@ mod tests {
         let mask = [0., f32::from_bits(0x3eaaaaab), 1., 0.5];
         let result = apply(&input, &settings, Some(&mask), &storage::check).unwrap();
         assert_eq!(result.transform, input.transform);
-        for i in 0..4 {
+        for (i, &m) in mask.iter().enumerate() {
             let x = input.samples[i];
             let y = 0.2 + ((x - 0.1) / 0.8).clamp(0., 1.).sqrt() * 0.6;
-            let expected = if mask[i] == 0. {
-                x
-            } else {
-                x + (y - x) * mask[i]
-            };
+            let expected = if m == 0. { x } else { x + (y - x) * m };
             assert!((result.samples[i] - expected).abs() < 1e-7);
         }
         assert_eq!(result.samples[0].to_bits(), (-0.0f32).to_bits());

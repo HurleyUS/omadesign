@@ -91,7 +91,7 @@ fn float_vector_sub_byte_area_and_unrounded_alpha_are_analytic() {
         let sum: f64 = result
             .samples()
             .unwrap()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|p| p[3] as f64)
             .sum();
         assert!((sum / ((scale * scale) as f64) - expected).abs() < expected * 4e-6);
@@ -418,7 +418,7 @@ fn float_vector_whole_and_solid_span_text_share_original_curves_affine_placement
     assert!(
         a.samples()
             .unwrap()
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .any(|p| p[3] > 0. && (p[3] * 255. - (p[3] * 255.).round()).abs() > 0.01)
     );
     let reopened = crate::project::decode(&crate::project::encode(&spans).unwrap()).unwrap();

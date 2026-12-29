@@ -448,10 +448,12 @@ pub fn restrict_pixmap<T: crate::selection_coverage::Sample>(
     }
     let src = original.data();
     let out = dst.data_mut();
-    for i in 0..n {
-        if mask[i].unit() == 0. {
-            let o = i * 4;
-            out[o..o + 4].copy_from_slice(&src[o..o + 4]);
+    for (m, (dst_px, src_px)) in mask
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0))
+    {
+        if m.unit() == 0. {
+            *dst_px = *src_px;
         }
     }
 }
@@ -507,8 +509,8 @@ pub fn feather_overlay_region<T: crate::selection_coverage::Sample>(
     for row in region.rows(source.width()) {
         let bytes = row.start * 4..row.end * 4;
         for ((out, src), &coverage) in output.data_mut()[bytes.clone()]
-            .chunks_exact_mut(4)
-            .zip(source.data()[bytes].chunks_exact(4))
+            .as_chunks_mut::<4>().0.iter_mut()
+            .zip(source.data()[bytes].as_chunks::<4>().0)
             .zip(&mask[row])
         {
             for (channel, &value) in out.iter_mut().zip(src) {
@@ -523,7 +525,7 @@ pub fn feather_overlay<T: crate::selection_coverage::Sample>(pm: &mut Pixmap, ma
     if mask.len() != pm.width() as usize * pm.height() as usize {
         return;
     }
-    for (rgba, &coverage) in pm.data_mut().chunks_exact_mut(4).zip(mask) {
+    for (rgba, &coverage) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(mask) {
         for channel in rgba {
             *channel = (*channel as f32 * coverage.unit()).round() as u8;
         }
@@ -544,8 +546,8 @@ pub fn feather_edit<T: crate::selection_coverage::Sample>(
     }
     for ((rgba, before), &coverage) in pm
         .data_mut()
-        .chunks_exact_mut(4)
-        .zip(original.data().chunks_exact(4))
+        .as_chunks_mut::<4>().0.iter_mut()
+        .zip(original.data().as_chunks::<4>().0)
         .zip(mask)
     {
         let amount = coverage.unit();
@@ -775,8 +777,9 @@ pub(crate) fn heal_colour_field(mut equations: [[f64; 9]; 6]) -> [[f64; 3]; 6] {
                 continue;
             }
             let scale = equations[row][pivot];
-            for col in pivot..9 {
-                equations[row][col] -= scale * equations[pivot][col];
+            let pivot_row = equations[pivot];
+            for (dst, &src) in equations[row][pivot..9].iter_mut().zip(&pivot_row[pivot..9]) {
+                *dst -= scale * src;
             }
         }
     }

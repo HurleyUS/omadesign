@@ -2,7 +2,7 @@
 
 use crate::geom::{Anchor, Geom, PathContour, Pt};
 
-const KAPPA: f32 = 0.55228475;
+const KAPPA: f32 = 0.552_284_8;
 const CORNER_DOT: f32 = 0.86;
 
 pub fn apply(geom: &mut Geom, epsilon: f32) {

@@ -697,11 +697,10 @@ fn flush_inline_text(
 /// Width of one inline symbol. A resolved symbol uses its art. Anything else uses the font size.
 /// Args: story and character index. Returns the advance in pixels.
 fn inline_advance(run: &TypeRun, cluster: usize) -> f32 {
-    if let Some(paint) = run.inline_paint.iter().find(|paint| paint.at == cluster) {
-        if paint.advance.is_finite() && paint.advance >= 0. {
+    if let Some(paint) = run.inline_paint.iter().find(|paint| paint.at == cluster)
+        && paint.advance.is_finite() && paint.advance >= 0. {
             return paint.advance;
         }
-    }
     let scale = run
         .inlines
         .iter()

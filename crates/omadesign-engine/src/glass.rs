@@ -49,7 +49,7 @@ impl Default for AppleGlass {
 }
 
 const BLUR_TAPS: usize = 16;
-const GOLDEN: f32 = 2.39996323;
+const GOLDEN: f32 = 2.399_963_1;
 const FAR: f64 = 1.0e12;
 
 /// Paint the liquid-glass lens into a pixmap.
@@ -65,7 +65,7 @@ pub(super) fn apply(pm: &mut Pixmap, glass: &AppleGlass) {
         return;
     }
     let src = pm.data().to_vec();
-    if src.chunks_exact(4).all(|px| px[3] == 0) {
+    if src.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
         return;
     }
     let glass = finite_glass(glass);
@@ -94,7 +94,7 @@ pub(super) fn apply(pm: &mut Pixmap, glass: &AppleGlass) {
                     continue;
                 }
                 let color = lens.shade(x as f32 + 0.5, y as f32 + 0.5);
-                if !(color[3] > 1.0e-3) {
+                if skip_shaded_alpha(color[3]) {
                     continue;
                 }
                 let cover = src_a as f32 / 255.0 / color[3];
@@ -105,6 +105,10 @@ pub(super) fn apply(pm: &mut Pixmap, glass: &AppleGlass) {
                 row[i + 3] = src_a;
             }
         });
+}
+
+fn skip_shaded_alpha(alpha: f32) -> bool {
+    alpha.is_nan() || alpha <= 1.0e-3
 }
 
 fn finite_or(value: f32, fallback: f32) -> f32 {
@@ -322,7 +326,10 @@ fn edt_1d(f: &[f64], d: &mut [f64], v: &mut [i32], z: &mut [f64]) {
             let qf = q as f64;
             let rf = r as f64;
             let s = (f[q] - f[r] + qf * qf - rf * rf) / (2.0 * (qf - rf));
-            if k == 0 || !(s <= z[k]) {
+            if k == 0
+                || s.partial_cmp(&z[k])
+                    .is_none_or(std::cmp::Ordering::is_gt)
+            {
                 break s;
             }
         };
@@ -332,14 +339,14 @@ fn edt_1d(f: &[f64], d: &mut [f64], v: &mut [i32], z: &mut [f64]) {
         z[k + 1] = f64::INFINITY;
     }
     k = 0;
-    for q in 0..n {
+    for (q, dst) in d.iter_mut().enumerate() {
         while k + 1 < n && z[k + 1] < q as f64 {
             k += 1;
         }
         let r = v[k];
         let rf = r as f64;
         let qf = q as f64;
-        d[q] = (qf - rf) * (qf - rf) + f[r as usize];
+        *dst = (qf - rf) * (qf - rf) + f[r as usize];
     }
 }
 
@@ -492,7 +499,7 @@ mod tests {
             let mut image = Pixmap::new(16, 16).unwrap();
             image.fill(tiny_skia::Color::from_rgba8(255, 255, 255, alpha));
             apply(&mut image, &glass);
-            for pixel in image.data().chunks_exact(4) {
+            for pixel in image.data().as_chunks::<4>().0 {
                 assert_eq!(pixel[3], alpha);
                 assert!(pixel[..3].iter().all(|&c| c <= pixel[3]), "{pixel:?}");
             }
@@ -523,5 +530,32 @@ mod tests {
         assert!(right[0] > 0.0, "right distance {}", right[0]);
         assert!(right[1] < -0.5, "right gradient {}", right[1]);
         assert!(top[2] > 0.5, "top gradient {}", top[2]);
+    }
+
+    #[test]
+    fn edt_1d_handles_nan_without_underflow() {
+        let mut d = [0.0; 4];
+        let mut v = [0i32; 4];
+        let mut z = [0.0; 5];
+
+        // Finite baseline: squared distances to nearest 0 at indices 0 and 3.
+        edt_1d(&[0.0, 100.0, 100.0, 0.0], &mut d, &mut v, &mut z);
+        assert_eq!(d, [0.0, 1.0, 1.0, 0.0]);
+
+        // NaN entry preserves original `!(s <= z[k])` early-break without underflowing `k`.
+        edt_1d(&[0.0, f64::NAN, 4.0, 0.0], &mut d, &mut v, &mut z);
+        assert_eq!(d, [0.0, 1.0, 4.0, 9.0]);
+    }
+
+    #[test]
+    fn skip_shaded_alpha_preserves_nan_and_threshold_semantics() {
+        assert!(skip_shaded_alpha(f32::NAN));
+        assert!(skip_shaded_alpha(f32::NEG_INFINITY));
+        assert!(skip_shaded_alpha(-0.0));
+        assert!(skip_shaded_alpha(0.0));
+        assert!(skip_shaded_alpha(1.0e-3));
+        assert!(!skip_shaded_alpha(1.0e-3 + 1.0e-5));
+        assert!(!skip_shaded_alpha(1.0));
+        assert!(!skip_shaded_alpha(f32::INFINITY));
     }
 }

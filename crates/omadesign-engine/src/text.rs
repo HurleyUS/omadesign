@@ -1250,17 +1250,14 @@ pub fn styled_html(run: &TypeRun, start: usize, text: &str) -> String {
             features.push((*b"kern", u32::from(mode == crate::geom::KernMode::Metrics)));
         }
         out.push_str(&format!(
-            "<span style=\"font-feature-settings:{};{}\">{}</span>",
+            "<span style=\"font-feature-settings:{};{}{}\">{}</span>",
             feature_css(&features),
-            format!(
-                "{}{}",
-                if style.no_break {
-                    "white-space:pre;"
-                } else {
-                    ""
-                },
-                character_css(run, &style)
-            ),
+            if style.no_break {
+                "white-space:pre;"
+            } else {
+                ""
+            },
+            character_css(run, &style),
             escape(&chars[from..to].iter().collect::<String>())
         ));
         from = to;

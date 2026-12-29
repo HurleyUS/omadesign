@@ -90,7 +90,7 @@ fn float_clips_joint_half_pixels_disjoint_overlap_and_sub_byte_area() {
             let sum: f64 = p
                 .samples()
                 .unwrap()
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|p| p[3] as f64)
                 .sum();
             assert!((sum / (scale * scale) as f64 - expected).abs() < 1e-9);
@@ -118,11 +118,12 @@ fn float_clips_joint_winding_holes_do_not_multiply_independent_averages() {
             &fill,
             tiny_skia::Transform::identity(),
             true,
-            &clips,
-            tiny_skia::Transform::identity(),
-            None,
-            1,
-            1,
+            coverage::ClipMask {
+                clips: &clips,
+                clip_view: tiny_skia::Transform::identity(),
+                mask: None,
+            },
+            [1, 1],
             &|| Ok(()),
             |_, row| {
                 area = row[0];

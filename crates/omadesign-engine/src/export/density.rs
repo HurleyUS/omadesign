@@ -69,7 +69,7 @@ pub(super) fn png<W: Write>(
                 )?;
                 for source in image.as_raw().chunks_exact(samples) {
                     cancel.check()?;
-                    for (bytes, value) in row.as_mut_slice().chunks_exact_mut(2).zip(source) {
+                    for (bytes, value) in row.as_mut_slice().as_chunks_mut::<2>().0.iter_mut().zip(source) {
                         bytes.copy_from_slice(&value.to_be_bytes());
                     }
                     stream

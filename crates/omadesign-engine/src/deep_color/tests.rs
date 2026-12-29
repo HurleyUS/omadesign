@@ -941,7 +941,7 @@ fn cmyk_float_ffi_matches_independent_transicc_reference() {
         0., 0., 0., 0., 0.1, 0.2, 0.3, 0.4, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
     ];
     let expected = [
-        255., 255., 255., 163.3108, 148.8488, 132.5648, -590.2940, 160.5262, 227.7222, 230.1068,
+        255., 255., 255., 163.3108, 148.8488, 132.5648, -590.294, 160.5262, 227.7222, 230.1068,
         12.1681, 128.1444, 43.0867, 42.7438, 41.8995,
     ];
     let transformed = cms::transform(&samples, cms::Model::Cmyk, profile, true, 1).unwrap();
@@ -1004,8 +1004,8 @@ fn cmyk_to_rgb_uses_requested_source_rendering_intent() {
     for (a, b) in converted
         .samples()
         .unwrap()
-        .chunks_exact(4)
-        .zip(source.samples().unwrap().chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(source.samples().unwrap().as_chunks::<4>().0)
     {
         assert_eq!(a[3], b[3]);
     }
@@ -1059,8 +1059,7 @@ fn tiff_auxiliary_samples_are_refused_before_native_pixel_decode() {
             }
         }
         let error = super::tiff::decode(bytes.get_ref())
-            .err()
-            .expect("Auxiliary samples must not be treated as ordinary RGB(A)");
+            .expect_err("Auxiliary samples must not be treated as ordinary RGB(A)");
         assert!(error.contains("auxiliary samples"), "{error}");
     }
 }
@@ -1092,8 +1091,7 @@ fn unsupported_tagged_tiff_models_do_not_fall_back_to_unmanaged_pixels() {
         if tagged {
             assert!(
                 result
-                    .err()
-                    .expect("Unsupported tagged model must not drop ICC")
+                    .expect_err("Unsupported tagged model must not drop ICC")
                     .contains("profile-aware native decoder")
             );
         } else {

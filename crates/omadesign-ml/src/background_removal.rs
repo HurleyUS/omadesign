@@ -217,7 +217,7 @@ pub fn infer(source: &Source, model: Model, progress: &dyn Progress) -> Result<R
     for y in region.y..region.y + region.h {
         progress.check()?;
         let start = (y * source.w as usize + region.x) * 4;
-        for p in source.rgba[start..start + region.w * 4].chunks_exact(4) {
+        for p in source.rgba[start..start + region.w * 4].as_chunks::<4>().0 {
             intensity = intensity.max(p[0]).max(p[1]).max(p[2]);
         }
     }

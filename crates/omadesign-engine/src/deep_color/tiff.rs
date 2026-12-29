@@ -228,11 +228,11 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Pixels>, String> {
     let mut samples = resources::global().allocate_now::<f32,_>(storage::count(w,h,out_channels)?,&storage::check)?;
     for (i,dst) in samples.as_mut_slice().chunks_exact_mut(out_channels).enumerate() {
         let (x,y) = (i % w as usize,i / w as usize);
-        for c in 0..channels {
+        for (c, out) in dst.iter_mut().take(channels).enumerate() {
             let row = y.checked_mul(row_stride).ok_or("TIFF row offset overflows")?;
             let offset = if layout.planes == 1 {x.checked_mul(channels).and_then(|x| x.checked_add(c)).and_then(|x| x.checked_mul(bps)).and_then(|x| x.checked_add(row))} else {c.checked_mul(plane_stride).and_then(|n| n.checked_add(row)).and_then(|n| x.checked_mul(bps).and_then(|x| n.checked_add(x)))}.ok_or("TIFF sample offset overflows")?;
             let src = raw.get(offset..offset+bps).ok_or("TIFF pixel lies outside decoded layout")?;
-            dst[c] = match depth {Depth::U8 => src[0] as f32 / 255.,Depth::U16 => u16::from_ne_bytes(src.try_into().unwrap()) as f32 / 65535.,Depth::F32 => f32::from_ne_bytes(src.try_into().unwrap())};
+            *out = match depth {Depth::U8 => src[0] as f32 / 255.,Depth::U16 => u16::from_ne_bytes(src.try_into().unwrap()) as f32 / 65535.,Depth::F32 => f32::from_ne_bytes(src.try_into().unwrap())};
         }
         if channels < out_channels {dst[out_channels-1] = 1.;}
         if associated {let alpha = dst[out_channels-1];for c in &mut dst[..out_channels-1] {*c = if alpha > 0. {*c / alpha} else {0.};}}

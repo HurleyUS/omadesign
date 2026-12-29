@@ -616,14 +616,14 @@ mod tests {
         std::fs::write(&path, source()).unwrap();
         let candidate = found(path.clone());
         std::fs::write(dest.join("font.ttf"), b"Preserve accepted existing file").unwrap();
-        let result = install(&[candidate.clone()], &dest, &crate::ml::NoProgress).unwrap();
+        let result = install(std::slice::from_ref(&candidate), &dest, &crate::ml::NoProgress).unwrap();
         assert_eq!(result, vec![dest.join("1-font.ttf")]);
         assert_eq!(
             std::fs::read(dest.join("font.ttf")).unwrap(),
             b"Preserve accepted existing file"
         );
         assert_eq!(read(&result[0]).unwrap(), source());
-        let again = install(&[candidate.clone()], &dest, &crate::ml::NoProgress).unwrap();
+        let again = install(std::slice::from_ref(&candidate), &dest, &crate::ml::NoProgress).unwrap();
         assert_eq!(again, result);
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
         std::fs::write(&path, b"changed source").unwrap();

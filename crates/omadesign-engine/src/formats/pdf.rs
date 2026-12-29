@@ -1102,7 +1102,7 @@ impl Reader<'_> {
     fn text_width(&self, font: &Dictionary, bytes: &[u8]) -> Option<f32> {
         if font.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Type0") {
             if font.get(b"Encoding").and_then(Object::as_name).ok() != Some(b"Identity-H")
-                || bytes.len() % 2 != 0
+                || !bytes.len().is_multiple_of(2)
             {
                 return None;
             }
@@ -1125,7 +1125,7 @@ impl Reader<'_> {
                 .and_then(|o| resolve(self.pdf, o))
                 .and_then(|o| o.as_array().ok());
             let mut total = 0.;
-            for code in bytes.chunks_exact(2) {
+            for code in bytes.as_chunks::<2>().0 {
                 let cid = u16::from_be_bytes([code[0], code[1]]) as usize;
                 let mut width = default;
                 if let Some(widths) = widths {

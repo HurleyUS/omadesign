@@ -174,7 +174,7 @@ pub(super) fn ranged_features(
             .map_or(visible_len, |(byte, _, _)| *byte);
         let to = mapping
             .iter()
-            .find(|(_, ch, _)| *ch >= at + 1)
+            .find(|(_, ch, _)| *ch > at)
             .map_or(visible_len, |(byte, _, _)| *byte);
         if from < to {
             for tag in [b"liga", b"clig", b"dlig", b"hlig"] {

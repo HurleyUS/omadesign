@@ -128,8 +128,8 @@ pub fn qualify(request: &Path) -> Result<(), String> {
     if dimensions_match {
         for (a, b) in rendered
             .data
-            .chunks_exact(4)
-            .zip(reference.data.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(reference.data.as_chunks::<4>().0)
         {
             for channel in 0..4 {
                 let left = if channel == 3 {

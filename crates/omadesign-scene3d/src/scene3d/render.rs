@@ -30,7 +30,7 @@ impl LinearFrame {
         {
             return Err("SceneColor: invalid linear surface".into());
         }
-        for (src, dst) in self.pixels.iter().zip(dst.data_mut().chunks_exact_mut(4)) {
+        for (src, dst) in self.pixels.iter().zip(dst.data_mut().as_chunks_mut::<4>().0) {
             if src[3] <= 0. {
                 continue;
             }
@@ -368,7 +368,7 @@ pub fn render(
                     .and_then(|i| object.model.materials.get(i))
                     .cloned()
                     .unwrap_or_else(|| model::Material::plain([0.7, 0.7, 0.7, 1.], 0., 0.8));
-                for tri in primitive.indices.chunks_exact(3) {
+                for tri in primitive.indices.as_chunks::<3>().0 {
                     if !keep() {
                         return Err("Cancelled: render cancelled".into());
                     }
@@ -457,18 +457,19 @@ pub fn render(
                         &camera,
                         view.document_width / view.document_height,
                     );
+                    let draw = TriangleDraw {
+                        view,
+                        camera: &camera,
+                        material: &material,
+                        model: &object.model,
+                        opacity: object.opacity,
+                        lighting: Lighting {
+                            ambient: scene.ambient,
+                            lights: &lights,
+                        },
+                    };
                     for i in 1..poly.len().saturating_sub(1) {
-                        r.triangle(
-                            [poly[0], poly[i], poly[i + 1]],
-                            view,
-                            &camera,
-                            &material,
-                            &object.model,
-                            object.opacity,
-                            scene.ambient,
-                            &lights,
-                            keep,
-                        )?;
+                        r.triangle([poly[0], poly[i], poly[i + 1]], draw, keep)?;
                     }
                 }
             }
@@ -495,19 +496,45 @@ pub fn render(
 fn edge(a: [f64; 3], b: [f64; 3], p: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
+#[derive(Clone, Copy)]
+struct Lighting<'a> {
+    ambient: [f64; 3],
+    lights: &'a [Light],
+}
+
+#[derive(Clone, Copy)]
+struct TriangleDraw<'a> {
+    view: View,
+    camera: &'a CameraView,
+    material: &'a model::Material,
+    model: &'a Model,
+    opacity: f32,
+    lighting: Lighting<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct SurfacePoint {
+    uv: [f64; 2],
+    point: Vec3,
+    normal: Vec3,
+    view: Vec3,
+}
+
 impl Raster {
     fn triangle(
         &mut self,
         v: [Vertex; 3],
-        view: View,
-        camera: &CameraView,
-        material: &model::Material,
-        model: &Model,
-        opacity: f32,
-        ambient: [f64; 3],
-        lights: &[Light],
+        draw: TriangleDraw<'_>,
         keep: &mut dyn FnMut() -> bool,
     ) -> Result<(), String> {
+        let TriangleDraw {
+            view,
+            camera,
+            material,
+            model,
+            opacity,
+            lighting,
+        } = draw;
         let s = v.map(|v| camera.project(v.view, view));
         if s.iter().flatten().any(|x| !x.is_finite()) {
             return Err("SceneProjection: nonfinite projected vertex".into());
@@ -603,15 +630,16 @@ impl Raster {
                 let color = shade(
                     material,
                     model,
-                    uv,
-                    point,
-                    normal,
-                    match camera.projection {
-                        CameraProjection::Orthographic { .. } => -camera.forward,
-                        _ => (camera.eye - point).normalize(),
+                    SurfacePoint {
+                        uv,
+                        point,
+                        normal,
+                        view: match camera.projection {
+                            CameraProjection::Orthographic { .. } => -camera.forward,
+                            _ => (camera.eye - point).normalize(),
+                        },
                     },
-                    ambient,
-                    lights,
+                    lighting,
                     opacity,
                 );
                 if color.iter().any(|v| !v.is_finite()) {
@@ -699,14 +727,17 @@ fn sample(texture: &Texture, uv: [f64; 2], srgb: bool) -> [f64; 4] {
 fn shade(
     m: &model::Material,
     model: &Model,
-    uv: [f64; 2],
-    p: Vec3,
-    n: Vec3,
-    view: Vec3,
-    ambient: [f64; 3],
-    lights: &[Light],
+    surface: SurfacePoint,
+    lighting: Lighting<'_>,
     opacity: f32,
 ) -> [f32; 4] {
+    let SurfacePoint {
+        uv,
+        point: p,
+        normal: n,
+        view,
+    } = surface;
+    let Lighting { ambient, lights } = lighting;
     let mut base = m.base_color.map(|x| x as f64);
     if let Some(t) = m.base_color_tex.and_then(|t| model.textures.get(t.texture)) {
         let tex = sample(t, uv, true);

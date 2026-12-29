@@ -130,8 +130,8 @@ impl Context<'_, '_> {
             self.draw_layer(&mut source, index, depth)?;
             for (base, src) in pixels
                 .data_mut()
-                .chunks_exact_mut(4)
-                .zip(source.data().chunks_exact(4))
+                .as_chunks_mut::<4>().0.iter_mut()
+                .zip(source.data().as_chunks::<4>().0)
             {
                 let value = crate::layer_clipping::atop(
                     straight(base),
@@ -156,9 +156,9 @@ impl Context<'_, '_> {
             finish(&mut without, original, base, scale);
             for ((dst, with), without) in pm
                 .data_mut()
-                .chunks_exact_mut(4)
-                .zip(with.data().chunks_exact(4))
-                .zip(without.data().chunks_exact(4))
+                .as_chunks_mut::<4>().0.iter_mut()
+                .zip(with.data().as_chunks::<4>().0)
+                .zip(without.data().as_chunks::<4>().0)
             {
                 let alpha =
                     (i32::from(dst[3]) + i32::from(with[3]) - i32::from(without[3])).clamp(0, 255);

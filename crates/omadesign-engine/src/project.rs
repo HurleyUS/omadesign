@@ -383,15 +383,14 @@ pub(crate) fn normalize_decoded_document(
                     if version < 7 {
                         shape.filters.migrate_legacy(shape.blend);
                     }
-                    if version < 8 {
-                        if let crate::geom::Geom::Text(t) = &mut shape.geom
+                    if version < 8
+                        && let crate::geom::Geom::Text(t) = &mut shape.geom
                             && t.wrap_width.is_some()
                         {
                             t.update_paragraphs(0, t.content.chars().count(), |p| {
                                 p.overflow_wrap = true
                             });
                         }
-                    }
                     crate::text::fill_contours(&mut shape.geom);
                 }
             }
@@ -952,7 +951,7 @@ pub fn list_swaps() -> Vec<(PathBuf, SwapMeta)> {
             out.push((p, meta));
         }
     }
-    out.sort_by(|a, b| b.1.saved_at.cmp(&a.1.saved_at));
+    out.sort_by_key(|a| std::cmp::Reverse(a.1.saved_at));
     out
 }
 

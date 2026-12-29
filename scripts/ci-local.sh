@@ -1019,6 +1019,72 @@ check_shell_syntax() {
 }
 run_stage "shell syntax check" check_shell_syntax
 
+# Stage 1b: Fail-fast workspace coverage verification (both test execution and
+# strict Clippy classification must account for 100% of workspace members with
+# zero omissions, extras, or duplicates).
+FFI_CRATES=(omadesign-lcms omadesign-libraw)
+DOMAIN_CRATES=(
+  omadesign-core
+  omadesign-scene3d
+  omadesign-ml
+  omadesign-engine
+  omadesign-plugins
+  omadesign-clipboard
+  omadesign-content
+)
+CLIPPY_OTHER_CRATES=(omadesign-affinity omadesign)
+SMALL_CRATES=(omadesign-core omadesign-scene3d omadesign-ml omadesign-affinity)
+HEAVY_CRATES=(omadesign-engine omadesign-plugins omadesign-clipboard omadesign-content omadesign)
+
+verify_workspace_coverage() {
+  local -a test_scheduled=("${FFI_CRATES[@]}" "${SMALL_CRATES[@]}" "${HEAVY_CRATES[@]}")
+  local -a clippy_scheduled=("${FFI_CRATES[@]}" "${DOMAIN_CRATES[@]}" "${CLIPPY_OTHER_CRATES[@]}")
+  cargo metadata "${cargo_lock_args[@]}" --no-deps --format-version 1 \
+    | node -e '
+const fs = require("node:fs");
+const args = process.argv.slice(1);
+const sepIdx = args.indexOf("::");
+if (sepIdx <= 0 || sepIdx !== args.lastIndexOf("::") || sepIdx === args.length - 1) {
+  console.error("Invalid workspace coverage separator arguments:", args);
+  process.exit(1);
+}
+const testList = args.slice(0, sepIdx);
+const clippyList = args.slice(sepIdx + 1);
+const meta = JSON.parse(fs.readFileSync(0, "utf8"));
+const actual = new Set(
+  meta.packages
+    .filter(p => meta.workspace_members.includes(p.id))
+    .map(p => p.name)
+);
+const checkCoverage = (label, raw) => {
+  const seen = new Set();
+  const duplicates = [];
+  for (const n of raw) {
+    if (seen.has(n)) duplicates.push(n);
+    seen.add(n);
+  }
+  const missing = [...actual].filter(n => !seen.has(n)).sort();
+  const extra = [...seen].filter(n => !actual.has(n)).sort();
+  if (missing.length || extra.length || duplicates.length) {
+    console.error(`${label}:`, {
+      missing,
+      extra,
+      duplicates: [...new Set(duplicates)].sort(),
+    });
+    return false;
+  }
+  return true;
+};
+const okTest = checkCoverage("Workspace crate test coverage drift", testList);
+const okClippy = checkCoverage("Workspace crate strict-clippy coverage drift", clippyList);
+if (!okTest || !okClippy) {
+  process.exit(1);
+}
+console.log(`Verified 100% workspace coverage (${actual.size} crates): ${[...actual].sort().join(", ")}`);
+' -- "${test_scheduled[@]}" "::" "${clippy_scheduled[@]}"
+}
+run_stage "verify workspace crate coverage" verify_workspace_coverage
+
 # Stage 2a: Workspace lib + main binary Clippy (enforces workspace forbid(unsafe_code),
 # deny(undocumented_unsafe_blocks), and FFI crate deny(clippy::all) without heavy QA bins).
 clippy_stage_label="cargo clippy (${cargo_lock_args[*]} --workspace --lib --bin omadesign"
@@ -1029,10 +1095,130 @@ clippy_stage_label="${clippy_stage_label})"
 run_stage "$clippy_stage_label" \
   cargo clippy "${cargo_lock_args[@]}" --workspace --lib --bin omadesign ${clippy_tail[@]+"${clippy_tail[@]}"}
 
-# Stage 2b: Unconditional strict Clippy on FFI bridge test targets (--tests builds only
+# Stage 2b: Unconditional, zero-thrash fail-closed Clippy warning gate across all 7
+# pure-Rust domain crates (--lib --tests). Runs right after Stage 2a with identical
+# CLIPPY_ARGS (${clippy_tail}) so omadesign-libraw/omadesign-lcms build.rs hashes
+# never flip, while unifying omadesign-core/test-support and omadesign-affinity/synth
+# into disjoint artifact hashes from Stage 2a (default-feature omadesign-core warnings
+# are gated under FLEET_CI_CLIPPY_DENY_WARNINGS=1). Capped to CARGO_BUILD_JOBS=1 so
+# omadesign-engine --lib and --tests never run two 127k-LOC clippy-driver processes
+# concurrently under fleet-ci MemoryMax=3200M.
+declare -a domain_pkg_args=()
+for crate in "${DOMAIN_CRATES[@]}"; do
+  domain_pkg_args+=(-p "$crate")
+done
+
+run_domain_clippy_gate() {
+  local json_out="$CI_WORK/domain-clippy.jsonl"
+  : > "$json_out"
+  local cargo_rc=0
+  CARGO_BUILD_JOBS=1 cargo clippy "${cargo_lock_args[@]}" \
+    "${domain_pkg_args[@]}" --lib --tests --message-format=json \
+    ${clippy_tail[@]+"${clippy_tail[@]}"} > "$json_out" || cargo_rc=$?
+  node -e '
+const fs = require("node:fs");
+const [jsonPath, rcRaw, ...domainCrates] = process.argv.slice(1);
+const cargoRc = Number(rcRaw);
+const domainSet = new Set(domainCrates);
+
+function parsePackageName(pkgId) {
+  if (typeof pkgId !== "string" || !pkgId.trim()) return null;
+  const trimmed = pkgId.trim();
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx !== -1) {
+    const frag = trimmed.slice(hashIdx + 1);
+    const atIdx = frag.indexOf("@");
+    if (atIdx > 0) {
+      return frag.slice(0, atIdx);
+    }
+    const beforeHash = trimmed.slice(0, hashIdx).replace(/\/+$/, "");
+    const slashIdx = beforeHash.lastIndexOf("/");
+    if (slashIdx !== -1 && slashIdx + 1 < beforeHash.length) {
+      try {
+        return decodeURIComponent(beforeHash.slice(slashIdx + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  const spaceIdx = trimmed.indexOf(" ");
+  if (spaceIdx > 0) {
+    return trimmed.slice(0, spaceIdx);
+  }
+  return null;
+}
+
+const raw = fs.readFileSync(jsonPath, "utf8");
+const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
+let sawBuildFinished = false;
+let buildSucceeded = false;
+let violations = 0;
+
+for (let idx = 0; idx < lines.length; idx++) {
+  let obj;
+  try {
+    obj = JSON.parse(lines[idx]);
+  } catch (err) {
+    console.error(`Malformed JSON line ${idx + 1} from cargo clippy: ${err.message}`);
+    process.exit(1);
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    console.error(`Non-object JSON line ${idx + 1} from cargo clippy`);
+    process.exit(1);
+  }
+  if (obj.reason === "build-finished") {
+    sawBuildFinished = true;
+    buildSucceeded = obj.success === true;
+    continue;
+  }
+  if (obj.reason !== "compiler-message") continue;
+  const msg = obj.message || {};
+  const level = typeof msg.level === "string" ? msg.level : "";
+  const rendered = typeof msg.rendered === "string" && msg.rendered.length > 0
+    ? msg.rendered
+    : `${level || "diagnostic"}: ${msg.message || "(no message)"}\n`;
+  if (level === "error" || level.startsWith("error")) {
+    process.stderr.write(rendered);
+    violations++;
+    continue;
+  }
+  if (level === "warning") {
+    const pkgName = parsePackageName(obj.package_id);
+    if (!pkgName) {
+      console.error(`Unparseable package_id on compiler warning: ${JSON.stringify(obj.package_id)}`);
+      process.stderr.write(rendered);
+      violations++;
+      continue;
+    }
+    if (domainSet.has(pkgName)) {
+      process.stderr.write(rendered);
+      violations++;
+    }
+  }
+}
+
+if (cargoRc !== 0) {
+  console.error(`Domain-crate cargo clippy exited with code ${cargoRc}`);
+  process.exit(cargoRc);
+}
+if (!sawBuildFinished || !buildSucceeded) {
+  console.error(`Domain-crate cargo clippy did not emit build-finished success=true (sawBuildFinished=${sawBuildFinished}, buildSucceeded=${buildSucceeded})`);
+  process.exit(1);
+}
+if (violations > 0) {
+  console.error(`Fail-closed domain-crate Clippy gate failed: ${violations} warning/error diagnostic(s) in pure-Rust domain crates`);
+  process.exit(1);
+}
+console.log(`Domain-crate strict Clippy gate OK (${domainCrates.length} crates, 0 warnings)`);
+' -- "$json_out" "$cargo_rc" "${DOMAIN_CRATES[@]}"
+}
+run_stage "cargo clippy pure-Rust domain crates (${DOMAIN_CRATES[*]} --lib --tests, fail-closed 0 warnings)" \
+  run_domain_clippy_gate
+
+# Stage 2c: Unconditional strict Clippy on FFI bridge test targets (--tests builds only
 # the disjoint test-lib unit, covering library + #[cfg(test)] unsafe blocks with zero
 # invalidation of the downstream lib clippy cache).
-FFI_CRATES=(omadesign-lcms omadesign-libraw)
 run_stage "cargo clippy native FFI tests (${FFI_CRATES[*]} --tests -- -D warnings)" \
   cargo clippy "${cargo_lock_args[@]}" -p omadesign-lcms -p omadesign-libraw --tests -- -D warnings
 
@@ -1043,32 +1229,6 @@ run_stage "cargo test native FFI (${FFI_CRATES[*]})" \
 
 # Stage 4: Workspace lib tests, serialized per heavy crate so at most one
 # multi-hundred-MB GNU ld link runs at a time under fleet-ci MemoryMax=3200M.
-SMALL_CRATES=(omadesign-core omadesign-scene3d omadesign-ml omadesign-affinity)
-HEAVY_CRATES=(omadesign-engine omadesign-plugins omadesign-clipboard omadesign-content omadesign)
-
-verify_workspace_coverage() {
-  local -a scheduled=("${FFI_CRATES[@]}" "${SMALL_CRATES[@]}" "${HEAVY_CRATES[@]}")
-  cargo metadata "${cargo_lock_args[@]}" --no-deps --format-version 1 \
-    | node -e '
-const fs = require("node:fs");
-const scheduled = new Set(process.argv.slice(1));
-const meta = JSON.parse(fs.readFileSync(0, "utf8"));
-const actual = new Set(
-  meta.packages
-    .filter(p => meta.workspace_members.includes(p.id))
-    .map(p => p.name)
-);
-const missing = [...actual].filter(n => !scheduled.has(n)).sort();
-const extra = [...scheduled].filter(n => !actual.has(n)).sort();
-if (missing.length || extra.length) {
-  console.error("Workspace crate test coverage drift:", { missing, extra });
-  process.exit(1);
-}
-console.log(`Verified 100% workspace coverage (${actual.size} crates): ${[...actual].sort().join(", ")}`);
-' "${scheduled[@]}"
-}
-run_stage "verify workspace crate coverage" verify_workspace_coverage
-
 run_stage "cargo test small crates (${SMALL_CRATES[*]})" \
   cargo test "${cargo_lock_args[@]}" \
     -p omadesign-core -p omadesign-scene3d -p omadesign-ml -p omadesign-affinity \

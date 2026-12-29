@@ -320,7 +320,7 @@ impl Texts {
                 return None;
             }
             let points = points
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|p| to_doc(p[0], p[1]))
                 .collect::<Vec<_>>();
             let x = points.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
@@ -633,7 +633,7 @@ impl Texts {
                 return None;
             }
             let points: Vec<Pt> = segments
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|p| to_art(p[0], p[1]))
                 .collect();
             let min = points.iter().copied().reduce(Pt::min)?;

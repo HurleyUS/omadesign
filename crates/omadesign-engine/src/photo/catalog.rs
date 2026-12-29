@@ -839,25 +839,22 @@ fn recover(path: &Path) -> Result<Recovered, String> {
                     .push(format!("Catalog line {number}: {error}."));
             }
         }
-        match result {
-            Ok(Some((entry, bytes))) => {
-                let old_bytes = recovered
-                    .entries
-                    .get(&entry.id)
-                    .map(encode_entry)
-                    .transpose()?
-                    .map_or(0, |bytes| bytes.len());
-                let total = recovered.metadata_bytes - old_bytes + bytes;
-                if total > MAX_METADATA_BYTES
-                    || (!recovered.entries.contains_key(&entry.id)
-                        && recovered.entries.len() >= MAX_ENTRIES)
-                {
-                    return Err("The photo catalog exceeds its 100000-entry or 256 MiB metadata limit. It was left unchanged.".into());
-                }
-                recovered.metadata_bytes = total;
-                recovered.entries.insert(entry.id.clone(), entry);
+        if let Ok(Some((entry, bytes))) = result {
+            let old_bytes = recovered
+                .entries
+                .get(&entry.id)
+                .map(encode_entry)
+                .transpose()?
+                .map_or(0, |bytes| bytes.len());
+            let total = recovered.metadata_bytes - old_bytes + bytes;
+            if total > MAX_METADATA_BYTES
+                || (!recovered.entries.contains_key(&entry.id)
+                    && recovered.entries.len() >= MAX_ENTRIES)
+            {
+                return Err("The photo catalog exceeds its 100000-entry or 256 MiB metadata limit. It was left unchanged.".into());
             }
-            Ok(None) | Err(_) => {}
+            recovered.metadata_bytes = total;
+            recovered.entries.insert(entry.id.clone(), entry);
         }
         Ok(())
     })?;
@@ -1079,7 +1076,7 @@ mod tests {
             1
         );
         assert!(catalog.metadata_bytes < MAX_METADATA_BYTES);
-        assert!(MAX_ENTRIES >= 100_000);
+        const { assert!(MAX_ENTRIES >= 100_000) };
         let ids = catalog.entries.keys().cloned().collect::<Vec<_>>();
         catalog.checkpoint().unwrap();
         assert!(Catalog::open(fixture.catalog()).is_err());

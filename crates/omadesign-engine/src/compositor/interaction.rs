@@ -137,16 +137,19 @@ fn draw_complete_layer(
     doc: &Document,
 ) {
     if layer.visible && layer.opacity > 0. && !is_paper_raster(layer) {
+        let sources = doc.mask_sources();
         draw_layer(
             pm,
             layer,
             transform,
-            brush,
-            None,
-            None,
-            doc,
-            None,
-            &doc.mask_sources(),
+            LayerRender {
+                brush,
+                preview: None,
+                motion_t: None,
+                doc,
+                overrides: None,
+                sources: &sources,
+            },
         );
     }
 }

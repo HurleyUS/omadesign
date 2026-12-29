@@ -141,6 +141,18 @@ pub fn effect_pixels(source: &Pixmap, fx: &Fx) -> Option<Pixmap> {
 
 /// Pixel filters run before alpha-derived appearance effects. At full object opacity no
 /// backdrop copy is required; interpolation is necessary only for partial group opacity.
+#[derive(Clone, Copy)]
+pub(crate) struct CompositeOpts<'a> {
+    pub(crate) transform: Transform,
+    pub(crate) blend: tiny_skia::BlendMode,
+    pub(crate) opacity: f32,
+    pub(crate) fill_opacity: f32,
+    pub(crate) interior: bool,
+    pub(crate) mask: Option<&'a Mask>,
+}
+
+// Stable cross-crate public API; signature preserved so root `src/**` needs zero edits.
+#[allow(clippy::too_many_arguments)]
 pub fn composite(
     dst: &mut Pixmap,
     mut content: Pixmap,
@@ -163,12 +175,14 @@ pub fn composite(
         dst,
         content,
         stack,
-        transform,
-        blend,
-        opacity,
-        fill_opacity,
-        interior,
-        mask,
+        CompositeOpts {
+            transform,
+            blend,
+            opacity,
+            fill_opacity,
+            interior,
+            mask,
+        },
     );
 }
 
@@ -178,47 +192,17 @@ pub(crate) fn composite_prepared(
     dst: &mut Pixmap,
     content: Pixmap,
     stack: &FilterStack,
-    transform: Transform,
-    blend: tiny_skia::BlendMode,
-    opacity: f32,
-    fill_opacity: f32,
-    interior: bool,
-    mask: Option<&Mask>,
+    opts: CompositeOpts<'_>,
 ) {
-    composite_plane(
-        dst,
-        Plane::Owned(content),
-        stack,
-        transform,
-        blend,
-        opacity,
-        fill_opacity,
-        interior,
-        mask,
-    )
+    composite_plane(dst, Plane::Owned(content), stack, opts)
 }
 pub(crate) fn composite_cached(
     dst: &mut Pixmap,
     content: Arc<Pixmap>,
     stack: &FilterStack,
-    transform: Transform,
-    blend: tiny_skia::BlendMode,
-    opacity: f32,
-    fill_opacity: f32,
-    interior: bool,
-    mask: Option<&Mask>,
+    opts: CompositeOpts<'_>,
 ) {
-    composite_plane(
-        dst,
-        Plane::Shared(content),
-        stack,
-        transform,
-        blend,
-        opacity,
-        fill_opacity,
-        interior,
-        mask,
-    )
+    composite_plane(dst, Plane::Shared(content), stack, opts)
 }
 enum Plane {
     Owned(Pixmap),
@@ -245,13 +229,16 @@ fn composite_plane(
     dst: &mut Pixmap,
     mut content: Plane,
     stack: &FilterStack,
-    transform: Transform,
-    blend: tiny_skia::BlendMode,
-    opacity: f32,
-    fill_opacity: f32,
-    interior: bool,
-    mask: Option<&Mask>,
+    opts: CompositeOpts<'_>,
 ) {
+    let CompositeOpts {
+        transform,
+        blend,
+        opacity,
+        fill_opacity,
+        interior,
+        mask,
+    } = opts;
     // Normal effects form one isolated object at every object opacity. Compose
     // before transforming, then fade once; changing alpha must not switch the
     // resampling/composition order or recompute unchanged effect planes.
@@ -456,135 +443,6 @@ impl BackdropRegion {
     }
 }
 
-#[cfg(test)]
-mod region_tests {
-    use super::*;
-    #[test]
-    fn normal_effect_fade_does_not_change_composition_at_full_opacity() {
-        let mut source = Pixmap::new(27, 23).unwrap();
-        for y in 6..17 {
-            for x in 5..21 {
-                let index = (y * 27 + x) * 4;
-                source.data_mut()[index..index + 4].copy_from_slice(&[120, 80, 40, 160]);
-            }
-        }
-        let stack = FilterStack {
-            items: vec![Fx::Shadow {
-                blend: Blend::Normal,
-                opacity: 1.,
-                knockout: true,
-                spread: 0.,
-                dx: 2.3,
-                dy: 1.7,
-                blur: 1.6,
-                color: Rgba::new(20, 40, 80, 180),
-            }],
-            ..Default::default()
-        };
-        for transform in [
-            Transform::from_row(0.63, 0., 0., 0.63, 12.37, 8.91),
-            Transform::from_row(0.87, 0.2, -0.3, 1.21, 25., 12.),
-        ] {
-            let mut full = Pixmap::new(80, 80).unwrap();
-            full.fill(Rgba::new(90, 150, 210, 255).to_skia());
-            let mut fading = full.clone();
-            composite_prepared(
-                &mut full,
-                source.clone(),
-                &stack,
-                transform,
-                tiny_skia::BlendMode::SourceOver,
-                1.,
-                1.,
-                false,
-                None,
-            );
-            composite_prepared(
-                &mut fading,
-                source.clone(),
-                &stack,
-                transform,
-                tiny_skia::BlendMode::SourceOver,
-                0.99999,
-                1.,
-                false,
-                None,
-            );
-            assert!(
-                full.data()
-                    .iter()
-                    .zip(fading.data())
-                    .all(|(a, b)| (*a as i16 - *b as i16).abs() <= 1)
-            );
-        }
-    }
-    #[test]
-    fn bounded_opacity_matches_full_backdrop_with_transforms_masks_and_blends() {
-        let mut source = Pixmap::new(19, 23).unwrap();
-        source.fill(tiny_skia::Color::from_rgba8(210, 80, 40, 170));
-        let stack = FilterStack {
-            items: vec![Fx::ColorOverlay {
-                color: Rgba::new(26, 102, 204, 178),
-                blend: Blend::Multiply,
-                opacity: 0.6,
-            }],
-            ..Default::default()
-        };
-        let mask = Mask::new(180, 130).unwrap();
-        let mut mask = mask;
-        for (i, value) in mask.data_mut().iter_mut().enumerate() {
-            *value = (i % 256) as u8;
-        }
-        for transform in [
-            Transform::from_translate(51.37, 36.91),
-            Transform::from_translate(-13.4, 118.2),
-            Transform::from_row(1.2, 0.7, -0.4, 0.8, 73.2, 26.7),
-            Transform::from_row(-1.3, 0.4, 0.2, -0.9, 82.1, 50.6),
-            Transform::from_translate(500., -200.),
-        ] {
-            for interior in [false, true] {
-                for masked in [false, true] {
-                    let mut before = Pixmap::new(180, 130).unwrap();
-                    before.fill(tiny_skia::Color::from_rgba8(80, 160, 110, 210));
-                    let mut expected = before.clone();
-                    let mask = masked.then_some(&mask);
-                    composite_prepared(
-                        &mut expected,
-                        source.clone(),
-                        &stack,
-                        transform,
-                        tiny_skia::BlendMode::Screen,
-                        1.,
-                        0.7,
-                        interior,
-                        mask,
-                    );
-                    for (out, old) in expected.data_mut().iter_mut().zip(before.data()) {
-                        *out = (*old as f32 + (*out as f32 - *old as f32) * 0.37).round() as u8;
-                    }
-                    let mut actual = before;
-                    composite_prepared(
-                        &mut actual,
-                        source.clone(),
-                        &stack,
-                        transform,
-                        tiny_skia::BlendMode::Screen,
-                        0.37,
-                        0.7,
-                        interior,
-                        mask,
-                    );
-                    assert_eq!(
-                        actual.data(),
-                        expected.data(),
-                        "{transform:?}, interior={interior}, masked={masked}"
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// Shadow-only/filter-only SVG primitives. No BackgroundImage dependency.
 pub fn svg_effect_primitives(fx: &Fx, input: &str, out: &str) -> String {
     let (dx, dy, sigma, radius, color, invert, knockout) = match *fx {
@@ -661,4 +519,141 @@ pub fn svg_effect_primitives(fx: &Fx, input: &str, out: &str) -> String {
         );
     }
     xml
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    #[test]
+    fn normal_effect_fade_does_not_change_composition_at_full_opacity() {
+        let mut source = Pixmap::new(27, 23).unwrap();
+        for y in 6..17 {
+            for x in 5..21 {
+                let index = (y * 27 + x) * 4;
+                source.data_mut()[index..index + 4].copy_from_slice(&[120, 80, 40, 160]);
+            }
+        }
+        let stack = FilterStack {
+            items: vec![Fx::Shadow {
+                blend: Blend::Normal,
+                opacity: 1.,
+                knockout: true,
+                spread: 0.,
+                dx: 2.3,
+                dy: 1.7,
+                blur: 1.6,
+                color: Rgba::new(20, 40, 80, 180),
+            }],
+            ..Default::default()
+        };
+        for transform in [
+            Transform::from_row(0.63, 0., 0., 0.63, 12.37, 8.91),
+            Transform::from_row(0.87, 0.2, -0.3, 1.21, 25., 12.),
+        ] {
+            let mut full = Pixmap::new(80, 80).unwrap();
+            full.fill(Rgba::new(90, 150, 210, 255).to_skia());
+            let mut fading = full.clone();
+            composite_prepared(
+                &mut full,
+                source.clone(),
+                &stack,
+                CompositeOpts {
+                    transform,
+                    blend: tiny_skia::BlendMode::SourceOver,
+                    opacity: 1.,
+                    fill_opacity: 1.,
+                    interior: false,
+                    mask: None,
+                },
+            );
+            composite_prepared(
+                &mut fading,
+                source.clone(),
+                &stack,
+                CompositeOpts {
+                    transform,
+                    blend: tiny_skia::BlendMode::SourceOver,
+                    opacity: 0.99999,
+                    fill_opacity: 1.,
+                    interior: false,
+                    mask: None,
+                },
+            );
+            assert!(
+                full.data()
+                    .iter()
+                    .zip(fading.data())
+                    .all(|(a, b)| (*a as i16 - *b as i16).abs() <= 1)
+            );
+        }
+    }
+    #[test]
+    fn bounded_opacity_matches_full_backdrop_with_transforms_masks_and_blends() {
+        let mut source = Pixmap::new(19, 23).unwrap();
+        source.fill(tiny_skia::Color::from_rgba8(210, 80, 40, 170));
+        let stack = FilterStack {
+            items: vec![Fx::ColorOverlay {
+                color: Rgba::new(26, 102, 204, 178),
+                blend: Blend::Multiply,
+                opacity: 0.6,
+            }],
+            ..Default::default()
+        };
+        let mask = Mask::new(180, 130).unwrap();
+        let mut mask = mask;
+        for (i, value) in mask.data_mut().iter_mut().enumerate() {
+            *value = (i % 256) as u8;
+        }
+        for transform in [
+            Transform::from_translate(51.37, 36.91),
+            Transform::from_translate(-13.4, 118.2),
+            Transform::from_row(1.2, 0.7, -0.4, 0.8, 73.2, 26.7),
+            Transform::from_row(-1.3, 0.4, 0.2, -0.9, 82.1, 50.6),
+            Transform::from_translate(500., -200.),
+        ] {
+            for interior in [false, true] {
+                for masked in [false, true] {
+                    let mut before = Pixmap::new(180, 130).unwrap();
+                    before.fill(tiny_skia::Color::from_rgba8(80, 160, 110, 210));
+                    let mut expected = before.clone();
+                    let mask = masked.then_some(&mask);
+                    composite_prepared(
+                        &mut expected,
+                        source.clone(),
+                        &stack,
+                        CompositeOpts {
+                            transform,
+                            blend: tiny_skia::BlendMode::Screen,
+                            opacity: 1.,
+                            fill_opacity: 0.7,
+                            interior,
+                            mask,
+                        },
+                    );
+                    for (out, old) in expected.data_mut().iter_mut().zip(before.data()) {
+                        *out = (*old as f32 + (*out as f32 - *old as f32) * 0.37).round() as u8;
+                    }
+                    let mut actual = before;
+                    composite_prepared(
+                        &mut actual,
+                        source.clone(),
+                        &stack,
+                        CompositeOpts {
+                            transform,
+                            blend: tiny_skia::BlendMode::Screen,
+                            opacity: 0.37,
+                            fill_opacity: 0.7,
+                            interior,
+                            mask,
+                        },
+                    );
+                    assert_eq!(
+                        actual.data(),
+                        expected.data(),
+                        "{transform:?}, interior={interior}, masked={masked}"
+                    );
+                }
+            }
+        }
+    }
 }

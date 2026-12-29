@@ -108,7 +108,7 @@ fn mono_mask(src: &Raster, opts: TraceOpts) -> Vec<u8> {
     let n = src.w as usize * src.h as usize;
     let mut mask = vec![0u8; n];
     let t = opts.threshold.clamp(0.02, 0.98);
-    for (i, px) in src.data.chunks_exact(4).enumerate() {
+    for (i, px) in src.data.as_chunks::<4>().0.iter().enumerate() {
         let a = px[3];
         if a < 16 {
             continue;
@@ -151,7 +151,7 @@ fn color_trace(src: &Raster, opts: TraceOpts, k: usize) -> Vec<Traced> {
 
 fn palettize(src: &Raster, k: usize) -> (Vec<Rgba>, Vec<u16>) {
     let mut samples: Vec<[u8; 3]> = Vec::new();
-    for px in src.data.chunks_exact(4) {
+    for px in src.data.as_chunks::<4>().0 {
         if px[3] < 16 {
             continue;
         }
@@ -166,7 +166,7 @@ fn palettize(src: &Raster, k: usize) -> (Vec<Rgba>, Vec<u16>) {
         .map(|c| Rgba::rgb(c[0], c[1], c[2]))
         .collect();
     let mut index = vec![u16::MAX; src.w as usize * src.h as usize];
-    for (i, px) in src.data.chunks_exact(4).enumerate() {
+    for (i, px) in src.data.as_chunks::<4>().0.iter().enumerate() {
         if px[3] < 16 {
             continue;
         }
@@ -540,8 +540,8 @@ mod tests {
         for y in 0..24u32 {
             for x in 0..24u32 {
                 let i = ((y * 24 + x) * 4) as usize;
-                let on_ring = x >= 4 && x < 20 && y >= 4 && y < 20;
-                let in_hole = x >= 9 && x < 15 && y >= 9 && y < 15;
+                let on_ring = (4..20).contains(&x) && (4..20).contains(&y);
+                let in_hole = (9..15).contains(&x) && (9..15).contains(&y);
                 if on_ring && !in_hole {
                     data[i] = 0;
                     data[i + 1] = 0;

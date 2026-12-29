@@ -1073,43 +1073,60 @@ pub fn build(id: &str, width: f32, height: f32, dpi: f32) -> Result<Document, St
         "Section label",
         template.kicker,
         full.child(Area::new(0.07, 0.055, 0.86, 0.038)),
-        short * 0.015,
-        colors[1],
-        false,
-        false,
-        false,
+        TextStyle {
+            px: short * 0.015,
+            color: colors[1],
+            bold: false,
+            serif: false,
+            wrap: false,
+        },
     );
     page.text(
         "Headline",
         template.title,
         full.child(title),
-        short * if wide { 0.13 } else { 0.10 },
-        colors[1],
-        true,
-        serif,
-        false,
+        TextStyle {
+            px: short * if wide { 0.13 } else { 0.10 },
+            color: colors[1],
+            bold: true,
+            serif,
+            wrap: false,
+        },
     );
     page.text(
         "Supporting copy",
         template.body,
         full.child(body),
-        short * 0.026,
-        colors[1],
-        false,
-        serif,
-        true,
+        TextStyle {
+            px: short * 0.026,
+            color: colors[1],
+            bold: false,
+            serif,
+            wrap: true,
+        },
     );
     page.text(
         "Details",
         template.footer,
         full.child(Area::new(0.07, 0.94, 0.86, 0.033)),
-        short * 0.0125,
-        colors[1],
-        false,
-        false,
-        false,
+        TextStyle {
+            px: short * 0.0125,
+            color: colors[1],
+            bold: false,
+            serif: false,
+            wrap: false,
+        },
     );
     Ok(page.doc)
+}
+
+#[derive(Clone, Copy)]
+struct TextStyle {
+    px: f32,
+    color: Rgba,
+    bold: bool,
+    serif: bool,
+    wrap: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1258,25 +1275,15 @@ impl Drawing {
         }
         self.poly(&points, color);
     }
-    fn text(
-        &mut self,
-        name: &str,
-        content: &str,
-        area: Area,
-        px: f32,
-        color: Rgba,
-        bold: bool,
-        serif: bool,
-        wrap: bool,
-    ) {
+    fn text(&mut self, name: &str, content: &str, area: Area, style: TextStyle) {
         let mut run = TypeRun {
             origin: Pt::ZERO,
             content: content.into(),
-            px: px.max(1.0),
-            font: font_path(bold, serif).into(),
+            px: style.px.max(1.0),
+            font: font_path(style.bold, style.serif).into(),
             ..Default::default()
         };
-        if wrap {
+        if style.wrap {
             let mut lines = Vec::new();
             let mut line = String::new();
             for word in content.split_whitespace() {
@@ -1324,7 +1331,7 @@ impl Drawing {
             Pt::ZERO
         };
         geometry.translate(Pt::new(area.x - bounds.min.x, area.y - bounds.min.y) + inset);
-        self.shape(name, geometry, color, None);
+        self.shape(name, geometry, style.color, None);
     }
 }
 
@@ -1591,11 +1598,13 @@ fn artwork(d: &mut Drawing, t: &Template, c: [Rgba; 4]) {
                         "Edition number",
                         "01",
                         area.child(Area::new(0.08, 0.12, 0.82, 0.72)),
-                        area.w * 0.79,
-                        paper,
-                        true,
-                        false,
-                        false,
+                        TextStyle {
+                            px: area.w * 0.79,
+                            color: paper,
+                            bold: true,
+                            serif: false,
+                            wrap: false,
+                        },
                     );
                 }
                 1 => {
@@ -1609,11 +1618,13 @@ fn artwork(d: &mut Drawing, t: &Template, c: [Rgba; 4]) {
                                 0.87,
                                 0.19,
                             )),
-                            area.w * 0.23,
-                            if i % 2 == 0 { a } else { b },
-                            true,
-                            false,
-                            false,
+                            TextStyle {
+                                px: area.w * 0.23,
+                                color: if i % 2 == 0 { a } else { b },
+                                bold: true,
+                                serif: false,
+                                wrap: false,
+                            },
                         );
                     }
                 }
@@ -1623,11 +1634,13 @@ fn artwork(d: &mut Drawing, t: &Template, c: [Rgba; 4]) {
                         "Ampersand",
                         "&",
                         area.child(Area::new(0.2, 0.1, 0.63, 0.76)),
-                        area.w * 0.85,
-                        ink,
-                        false,
-                        true,
-                        false,
+                        TextStyle {
+                            px: area.w * 0.85,
+                            color: ink,
+                            bold: false,
+                            serif: true,
+                            wrap: false,
+                        },
                     );
                 }
                 _ => {
@@ -1639,11 +1652,13 @@ fn artwork(d: &mut Drawing, t: &Template, c: [Rgba; 4]) {
                             "Letter study",
                             letter,
                             area.child(Area::new(x + 0.02, y + 0.03, 0.27, 0.38)),
-                            area.w * 0.39,
-                            paper,
-                            true,
-                            false,
-                            false,
+                            TextStyle {
+                                px: area.w * 0.39,
+                                color: paper,
+                                bold: true,
+                                serif: false,
+                                wrap: false,
+                            },
                         );
                     }
                 }

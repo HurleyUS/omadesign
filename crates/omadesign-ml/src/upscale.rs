@@ -99,10 +99,12 @@ pub fn upscale(
             input,
             *target,
             settings,
-            &mut done,
-            total,
-            &stage,
-            progress,
+            &mut TileProgress {
+                done: &mut done,
+                total,
+                stage: &stage,
+                progress,
+            },
             |input, w, h| {
                 let scale = settings.model.scale() as usize;
                 runtime::run_tensor(
@@ -150,15 +152,18 @@ fn weights(position: f64, ratio: f64, length: usize) -> Vec<(usize, f32)> {
     weights
 }
 
-#[allow(clippy::too_many_arguments)]
+struct TileProgress<'a> {
+    done: &'a mut usize,
+    total: usize,
+    stage: &'a str,
+    progress: &'a dyn Progress,
+}
+
 fn tiled(
     source: &RgbaImage,
     target: (u32, u32),
     settings: Settings,
-    done: &mut usize,
-    total: usize,
-    stage: &str,
-    progress: &dyn Progress,
+    status: &mut TileProgress<'_>,
     mut infer: impl FnMut(Vec<f32>, usize, usize) -> Result<Vec<f32>, String>,
 ) -> Result<RgbaImage, String> {
     let (w, h) = (source.width() as usize, source.height() as usize);
@@ -178,10 +183,10 @@ fn tiled(
         .map_err(|_| "Not enough memory for the upscaled image")?;
     bytes.resize(ow * oh * 4, 0);
     let opaque = source.pixels().all(|p| p[3] == 255);
-    progress.report(stage, *done, total);
+    status.progress.report(status.stage, *status.done, status.total);
     for y in (0..h).step_by(tile) {
         for x in (0..w).step_by(tile) {
-            progress.check()?;
+            status.progress.check()?;
             let (endx, endy) = ((x + tile).min(w), (y + tile).min(h));
             // Native x2 RRDB pixel-unshuffle needs even coordinates and sizes.
             let (left, top) = (x.saturating_sub(pad) / 2 * 2, y.saturating_sub(pad) / 2 * 2);
@@ -221,7 +226,7 @@ fn tiled(
                 .collect();
             for oy in y0..y1 {
                 if oy % 32 == 0 {
-                    progress.check()?;
+                    status.progress.check()?;
                 }
                 let yw = weights(
                     (oy as f64 + 0.5) * ratio_y - 0.5 - (top * scale) as f64,
@@ -246,8 +251,8 @@ fn tiled(
                     };
                 }
             }
-            *done += 1;
-            progress.report(stage, *done, total);
+            *status.done += 1;
+            status.progress.report(status.stage, *status.done, status.total);
         }
     }
     Ok(RgbaImage::from_raw(target.0, target.1, bytes).unwrap())
@@ -323,14 +328,17 @@ mod tests {
                 tile: 64,
                 ..Default::default()
             };
+            let mut done = 0;
             let result = tiled(
                 &source,
                 target,
                 settings,
-                &mut 0,
-                6,
-                "test",
-                &NoProgress,
+                &mut TileProgress {
+                    done: &mut done,
+                    total: 6,
+                    stage: "test",
+                    progress: &NoProgress,
+                },
                 |_, w, h| {
                     Ok([80., 120., 200.]
                         .iter()

@@ -41,12 +41,14 @@ pub(super) fn stack_point(run: &TypeRun, lines: &[LayoutLine]) -> Vec<LayoutLine
         run,
         lines,
         0,
-        run.origin,
-        pitch,
-        top,
-        bottom,
-        run.origin.x + pitch * 0.5,
-        None,
+        FlowBounds {
+            origin: run.origin,
+            pitch,
+            top,
+            bottom,
+            right: run.origin.x + pitch * 0.5,
+            left: None,
+        },
     );
     columns_to_lines(run, &columns, pitch)
 }
@@ -97,12 +99,14 @@ pub(crate) fn layout_vertical_frame(
         story,
         &lines,
         start,
-        frame_run.origin,
-        pitch,
-        inner_min.y,
-        Some(inner_max.y),
-        inner_max.x,
-        Some(inner_min.x),
+        FlowBounds {
+            origin: frame_run.origin,
+            pitch,
+            top: inner_min.y,
+            bottom: Some(inner_max.y),
+            right: inner_max.x,
+            left: Some(inner_min.x),
+        },
     );
     let mut paint = story.clone();
     paint.origin = frame_run.origin;
@@ -228,43 +232,42 @@ fn columns_to_lines(run: &TypeRun, columns: &[Column], pitch: f32) -> Vec<Layout
         .collect()
 }
 
-fn flow(
-    run: &TypeRun,
-    lines: &[LayoutLine],
-    start: usize,
+#[derive(Clone, Copy)]
+struct FlowBounds {
     origin: Pt,
     pitch: f32,
     top: f32,
     bottom: Option<f32>,
     right: f32,
     left: Option<f32>,
-) -> (Vec<Column>, bool) {
+}
+
+fn flow(run: &TypeRun, lines: &[LayoutLine], start: usize, bounds: FlowBounds) -> (Vec<Column>, bool) {
+    let FlowBounds {
+        origin,
+        pitch,
+        top,
+        bottom,
+        right,
+        ..
+    } = bounds;
     let mut columns = Vec::new();
     let mut index = 0usize;
     let mut column = Column::open(index, right, pitch, origin);
     let mut pen = top;
     let mut overflow = false;
     let mut placed = false;
-    for (_, line) in lines.iter().enumerate() {
+    for line in lines.iter() {
         let units = units(run, &line.glyphs, start);
         if units.is_empty() {
             continue;
         }
-        if placed && !column.glyphs.is_empty() {
-            if !open_next(
-                &mut columns,
-                &mut column,
-                &mut index,
-                &mut pen,
-                right,
-                pitch,
-                origin,
-                top,
-                left,
-            ) {
-                overflow = true;
-                break;
-            }
+        if placed
+            && !column.glyphs.is_empty()
+            && !open_next(&mut columns, &mut column, &mut index, &mut pen, bounds)
+        {
+            overflow = true;
+            break;
         }
         for unit in units {
             if column.glyphs.is_empty() {
@@ -274,21 +277,10 @@ fn flow(
             if let Some(bottom) = bottom
                 && !column.glyphs.is_empty()
                 && pen + span > bottom + 0.01
+                && !open_next(&mut columns, &mut column, &mut index, &mut pen, bounds)
             {
-                if !open_next(
-                    &mut columns,
-                    &mut column,
-                    &mut index,
-                    &mut pen,
-                    right,
-                    pitch,
-                    origin,
-                    top,
-                    left,
-                ) {
-                    overflow = true;
-                    break;
-                }
+                overflow = true;
+                break;
             }
             pen += unit.lead;
             let cell = pen;
@@ -324,12 +316,16 @@ fn open_next(
     column: &mut Column,
     index: &mut usize,
     pen: &mut f32,
-    right: f32,
-    pitch: f32,
-    origin: Pt,
-    top: f32,
-    left: Option<f32>,
+    bounds: FlowBounds,
 ) -> bool {
+    let FlowBounds {
+        origin,
+        pitch,
+        top,
+        right,
+        left,
+        ..
+    } = bounds;
     let next = *index + 1;
     let center = right - pitch * 0.5 - next as f32 * pitch;
     if left.is_some_and(|left| center < left - 0.01) {
@@ -420,7 +416,7 @@ fn units(run: &TypeRun, glyphs: &[LayoutGlyph], start: usize) -> Vec<Unit> {
                 group.push(glyphs[next].clone());
                 next += 1;
             }
-            units.push(tate_unit(run, &glyphs, index, group));
+            units.push(tate_unit(run, glyphs, index, group));
             index = next;
         } else {
             units.push(single_unit(run, glyphs, index, kind == Role::Upright));

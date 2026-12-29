@@ -433,6 +433,48 @@ pub(super) fn source_version(source: &crate::source_attachment::SourceAttachment
     SOURCE
 }
 
+fn psd_profile(bytes: &[u8]) -> bool {
+    fn length(bytes: &[u8], at: usize) -> Option<usize> {
+        Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
+    }
+    let Some(start) = length(bytes, 26).and_then(|n| n.checked_add(30)) else {
+        return false;
+    };
+    let Some(end) = length(bytes, start)
+        .and_then(|n| start.checked_add(4)?.checked_add(n))
+        .filter(|&n| n <= bytes.len())
+    else {
+        return false;
+    };
+    let mut at = start + 4;
+    while at.checked_add(7).is_some_and(|n| n <= end) && bytes.get(at..at + 4) == Some(b"8BIM") {
+        let id = u16::from_be_bytes([bytes[at + 4], bytes[at + 5]]);
+        let name = bytes[at + 6] as usize + 1;
+        let Some(size_at) = at
+            .checked_add(6)
+            .and_then(|n| n.checked_add(name + name % 2))
+        else {
+            return false;
+        };
+        let Some(size) = length(bytes, size_at) else {
+            return false;
+        };
+        let Some(next) = size_at
+            .checked_add(4)
+            .and_then(|n| n.checked_add(size))
+            .and_then(|n| n.checked_add(size % 2))
+            .filter(|&n| n <= end)
+        else {
+            return false;
+        };
+        if id == 0x040f && size > 0 {
+            return true;
+        }
+        at = next;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,46 +557,4 @@ mod tests {
         assert_eq!(source_version(&source), ADVANCED_LAYOUT);
         assert_eq!(source.bytes(), original);
     }
-}
-
-fn psd_profile(bytes: &[u8]) -> bool {
-    fn length(bytes: &[u8], at: usize) -> Option<usize> {
-        Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
-    }
-    let Some(start) = length(bytes, 26).and_then(|n| n.checked_add(30)) else {
-        return false;
-    };
-    let Some(end) = length(bytes, start)
-        .and_then(|n| start.checked_add(4)?.checked_add(n))
-        .filter(|&n| n <= bytes.len())
-    else {
-        return false;
-    };
-    let mut at = start + 4;
-    while at.checked_add(7).is_some_and(|n| n <= end) && bytes.get(at..at + 4) == Some(b"8BIM") {
-        let id = u16::from_be_bytes([bytes[at + 4], bytes[at + 5]]);
-        let name = bytes[at + 6] as usize + 1;
-        let Some(size_at) = at
-            .checked_add(6)
-            .and_then(|n| n.checked_add(name + name % 2))
-        else {
-            return false;
-        };
-        let Some(size) = length(bytes, size_at) else {
-            return false;
-        };
-        let Some(next) = size_at
-            .checked_add(4)
-            .and_then(|n| n.checked_add(size))
-            .and_then(|n| n.checked_add(size % 2))
-            .filter(|&n| n <= end)
-        else {
-            return false;
-        };
-        if id == 0x040f && size > 0 {
-            return true;
-        }
-        at = next;
-    }
-    false
 }

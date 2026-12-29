@@ -121,7 +121,7 @@ fn polygon_intervals(poly: &[Pt], y: f32) -> Vec<(f32, f32)> {
         }
     }
     xs.sort_by(f32::total_cmp);
-    xs.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    xs.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect()
 }
 fn union_spans(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -434,31 +434,20 @@ fn layout_frame_continued(
     let Some(frame) = frame_run.frame.as_ref() else {
         return TextGeometryLayout::default();
     };
-    if frame.valign == VAlign::Top || (obstacles.is_empty() && frame.contour.is_none()) {
-        return layout_frame_pass(
-            frame_run,
-            story,
-            start,
-            obstacles,
-            has_next,
-            initial_hyphens,
-            None,
-            &mut metrics,
-        );
-    }
-    // Obstacle intervals depend on the baseline. Reflow at the aligned position
-    // instead of translating glyphs after their collision-free spans were chosen.
-    let height = (frame.size.y - frame.inset[0] - frame.inset[2]).max(0.);
-    let mut best = layout_frame_pass(
-        frame_run,
+    let pass = FramePass {
         story,
         start,
         obstacles,
         has_next,
         initial_hyphens,
-        Some((0., 0.)),
-        &mut metrics,
-    );
+    };
+    if frame.valign == VAlign::Top || (obstacles.is_empty() && frame.contour.is_none()) {
+        return layout_frame_pass(frame_run, pass, None, &mut metrics);
+    }
+    // Obstacle intervals depend on the baseline. Reflow at the aligned position
+    // instead of translating glyphs after their collision-free spans were chosen.
+    let height = (frame.size.y - frame.inset[0] - frame.inset[2]).max(0.);
+    let mut best = layout_frame_pass(frame_run, pass, Some((0., 0.)), &mut metrics);
     if metrics.rows > 0 && metrics.bottom >= height - 0.01 {
         return best;
     }
@@ -468,11 +457,10 @@ fn layout_frame_continued(
         probe.frame.as_mut().unwrap().contour = None;
         layout_frame_pass(
             &probe,
-            story,
-            start,
-            &[],
-            has_next,
-            initial_hyphens,
+            FramePass {
+                obstacles: &[],
+                ..pass
+            },
             Some((0., 0.)),
             &mut metrics,
         );
@@ -529,11 +517,7 @@ fn layout_frame_continued(
         let mut trial_metrics = FlowMetrics::default();
         let mut trial = layout_frame_pass(
             frame_run,
-            story,
-            start,
-            obstacles,
-            has_next,
-            initial_hyphens,
+            pass,
             Some((offset, gap)),
             &mut trial_metrics,
         );
@@ -550,11 +534,7 @@ fn layout_frame_continued(
             gap = (gap + old_gap) * 0.5;
             trial = layout_frame_pass(
                 frame_run,
-                story,
-                start,
-                obstacles,
-                has_next,
-                initial_hyphens,
+                pass,
                 Some((offset, gap)),
                 &mut trial_metrics,
             );
@@ -581,16 +561,28 @@ fn layout_frame_continued(
     best
 }
 
-fn layout_frame_pass(
-    frame_run: &TypeRun,
-    story: &TypeRun,
+#[derive(Clone, Copy)]
+struct FramePass<'a> {
+    story: &'a TypeRun,
     start: usize,
-    obstacles: &[Obstacle],
+    obstacles: &'a [Obstacle],
     has_next: bool,
     initial_hyphens: usize,
+}
+
+fn layout_frame_pass(
+    frame_run: &TypeRun,
+    pass: FramePass<'_>,
     vertical: Option<(f32, f32)>,
     metrics: &mut FlowMetrics,
 ) -> TextGeometryLayout {
+    let FramePass {
+        story,
+        start,
+        obstacles,
+        has_next,
+        initial_hyphens,
+    } = pass;
     let Some(frame) = frame_run.frame.as_ref() else {
         return TextGeometryLayout::default();
     };
@@ -1533,15 +1525,17 @@ mod tests {
                 size: Pt::new(140., 90.),
                 radius: 0.,
             });
-            let top = layout_frame(&text, &text, 0, &[blocker.clone()], false);
+            let top = layout_frame(&text, &text, 0, std::slice::from_ref(&blocker), false);
             text.frame.as_mut().unwrap().valign = align;
             let legacy = layout_frame_pass(
                 &text,
-                &text,
-                0,
-                &[blocker.clone()],
-                false,
-                0,
+                FramePass {
+                    story: &text,
+                    start: 0,
+                    obstacles: std::slice::from_ref(&blocker),
+                    has_next: false,
+                    initial_hyphens: 0,
+                },
                 None,
                 &mut FlowMetrics::default(),
             );
@@ -1554,7 +1548,7 @@ mod tests {
                 "fixture must expose the old {align:?} post-layout translation collision"
             );
             let timed = std::time::Instant::now();
-            let layout = layout_frame(&text, &text, 0, &[blocker.clone()], false);
+            let layout = layout_frame(&text, &text, 0, std::slice::from_ref(&blocker), false);
             eprintln!("wrapped {align:?} alignment: {:?}", timed.elapsed());
             assert_eq!(
                 layout.visible_end,
@@ -1629,7 +1623,7 @@ mod tests {
             radius: 0.,
         });
         text.frame.as_mut().unwrap().valign = VAlign::Center;
-        let limited = layout_frame(&text, &text, 0, &[blocker.clone()], false);
+        let limited = layout_frame(&text, &text, 0, std::slice::from_ref(&blocker), false);
         assert!(limited.overflow);
         assert!(limited.visible_end < text.content.chars().count());
         assert!(
@@ -1641,7 +1635,7 @@ mod tests {
         text.content = "Short words remain visible beyond the frame. ".repeat(20);
         text.frame.as_mut().unwrap().max_lines = None;
         text.frame.as_mut().unwrap().overflow = Overflow::Visible;
-        let visible = layout_frame(&text, &text, 0, &[blocker.clone()], false);
+        let visible = layout_frame(&text, &text, 0, std::slice::from_ref(&blocker), false);
         text.frame.as_mut().unwrap().valign = VAlign::Top;
         let top = layout_frame(&text, &text, 0, &[blocker], false);
         assert_eq!(visible.contours, top.contours);
@@ -1720,8 +1714,7 @@ mod tests {
         let next = layout
             .carets
             .iter()
-            .filter(|(index, _, _)| *index == 4)
-            .last()
+            .rfind(|(index, _, _)| *index == 4)
             .unwrap()
             .1;
         assert!(
@@ -1755,7 +1748,7 @@ mod tests {
             center: Pt::new(100., 100.),
             radii: Pt::splat(50.),
         });
-        let top = line_spans(bounds, 52., 60., &[circle.clone()]);
+        let top = line_spans(bounds, 52., 60., std::slice::from_ref(&circle));
         let middle = line_spans(bounds, 95., 105., &[circle]);
         assert!(top[0].1 > middle[0].1 + 15.);
     }
@@ -1928,7 +1921,7 @@ mod shape_frame_tests {
         let group = obstacles.iter().find(|o| o.id == group_id).unwrap();
         let bounds = Bounds::from_min_size(Pt::ZERO, Pt::new(400., 400.));
         assert_eq!(
-            line_spans(bounds, 140., 155., &[group.clone()]),
+            line_spans(bounds, 140., 155., std::slice::from_ref(group)),
             vec![(0., 140.), (160., 400.)]
         );
         doc.layers.last_mut().unwrap().visible = false;

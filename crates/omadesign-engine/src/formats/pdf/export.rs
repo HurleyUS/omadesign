@@ -249,14 +249,16 @@ impl Writer {
                 LayerKind::Vector { shapes } => {
                     let tree = shape_tree(shapes);
                     self.shape_children(
-                        doc,
-                        layer,
-                        &tree,
+                        ShapeTreeContext {
+                            doc,
+                            layer,
+                            tree: &tree,
+                            bounds,
+                            source: None,
+                        },
                         None,
-                        bounds,
                         &mut scene,
                         depth + 1,
-                        None,
                     )?;
                 }
                 LayerKind::Raster { pixels, .. } => {
@@ -316,31 +318,27 @@ impl Writer {
     /// Args: document/layer, indexed children, parent, bounds, output and mask source. Returns an error at excessive depth.
     fn shape_children(
         &mut self,
-        doc: &Document,
-        layer: &Layer,
-        tree: &HashMap<Option<u64>, Vec<&Shape>>,
+        ctx: ShapeTreeContext<'_>,
         parent: Option<u64>,
-        bounds: Bounds,
         out: &mut Scene,
         depth: usize,
-        source: Option<u64>,
     ) -> Result<(), String> {
         if depth > 64 {
             return Err("PDF frame nesting exceeds 64".into());
         }
-        let sources = doc.mask_sources();
-        for shape in tree.get(&parent).into_iter().flatten() {
+        let sources = ctx.doc.mask_sources();
+        for shape in ctx.tree.get(&parent).into_iter().flatten() {
             if !shape.visible
                 || shape.guide
-                || source != Some(shape.id)
+                || ctx.source != Some(shape.id)
                     && sources.contains(&MaskSource {
-                        layer: layer.id,
+                        layer: ctx.layer.id,
                         shape: Some(shape.id),
                     })
             {
                 continue;
             }
-            self.shape_object(doc, layer, tree, shape, bounds, out, depth, source)?;
+            self.shape_object(ctx, shape, out, depth)?;
         }
         Ok(())
     }
@@ -349,15 +347,18 @@ impl Writer {
     /// Args: source tree, object, current coordinate bounds, output and mask traversal. Returns any paint error.
     fn shape_object(
         &mut self,
-        doc: &Document,
-        layer: &Layer,
-        tree: &HashMap<Option<u64>, Vec<&Shape>>,
+        ctx: ShapeTreeContext<'_>,
         shape: &Shape,
-        bounds: Bounds,
         out: &mut Scene,
         depth: usize,
-        source: Option<u64>,
     ) -> Result<(), String> {
+        let ShapeTreeContext {
+            doc,
+            layer,
+            tree,
+            bounds,
+            source,
+        } = ctx;
         if depth > 64 {
             return Err("PDF frame nesting exceeds 64".into());
         }
@@ -386,14 +387,16 @@ impl Writer {
             let child_bounds =
                 paint::local_bounds(bounds, shape.geom.bbox().center(), shape.rotation);
             self.shape_children(
-                doc,
-                layer,
-                tree,
+                ShapeTreeContext {
+                    doc,
+                    layer,
+                    tree,
+                    bounds: child_bounds,
+                    source,
+                },
                 Some(shape.id),
-                child_bounds,
                 &mut content,
                 depth + 1,
-                source,
             )?;
             op(&mut content.ops, "Q", &[]);
         }
@@ -459,13 +462,12 @@ impl Writer {
             self.paint(shape, false, bounds, out)?;
             op(&mut out.ops, "Q", &[]);
         }
-        if let Some(stroke) = &shape.style.stroke {
-            if stroke.width > 0. {
+        if let Some(stroke) = &shape.style.stroke
+            && stroke.width > 0. {
                 op(&mut out.ops, "q", &[]);
                 self.paint(shape, true, bounds, out)?;
                 op(&mut out.ops, "Q", &[]);
             }
-        }
         Ok(())
     }
     /// Paint one fill or stroke as vector content.
@@ -755,14 +757,16 @@ impl Writer {
                 {
                     let tree = shape_tree(source.kind.shapes().unwrap_or(&[]));
                     self.shape_object(
-                        doc,
-                        source,
-                        &tree,
+                        ShapeTreeContext {
+                            doc,
+                            layer: source,
+                            tree: &tree,
+                            bounds: source_bounds,
+                            source: Some(shape.id),
+                        },
                         shape,
-                        source_bounds,
                         &mut scene,
                         depth + 1,
-                        Some(shape.id),
                     )?;
                 } else if mask.source.shape.is_none() {
                     self.layer(doc, source, source_bounds, &mut scene, depth + 1, true)?;
@@ -947,6 +951,15 @@ fn stroke_style(ops: &mut Vec<Operation>, shape: &Shape) {
 }
 /// Index the same stored parent identities used by the native frame painter.
 /// Args: flat layer shapes. Returns ordered immediate children for each frame.
+#[derive(Clone, Copy)]
+struct ShapeTreeContext<'a> {
+    doc: &'a Document,
+    layer: &'a Layer,
+    tree: &'a HashMap<Option<u64>, Vec<&'a Shape>>,
+    bounds: Bounds,
+    source: Option<u64>,
+}
+
 fn shape_tree(shapes: &[Shape]) -> HashMap<Option<u64>, Vec<&Shape>> {
     let mut tree = HashMap::<_, Vec<_>>::new();
     for shape in shapes {

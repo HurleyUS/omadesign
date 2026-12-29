@@ -71,7 +71,8 @@ struct Case {
     required_reference_kinds: Vec<String>,
     references: Vec<Reference>,
     preview_tolerance: Tolerance,
-    #[cfg_attr(not(test), allow(dead_code))]
+    // Required by `#[serde(deny_unknown_fields)]` for the qualification manifest JSON schema.
+    #[allow(dead_code)]
     notes: Vec<String>,
 }
 

@@ -335,8 +335,7 @@ impl Importer<'_> {
                 if let Some(id) = n
                     .attribute("ItemLayer")
                     .filter(|s| !s.is_empty() && *s != "n")
-                {
-                    if !self.doc.publishing.master_layers.contains_key(id) {
+                    && !self.doc.publishing.master_layers.contains_key(id) {
                         let mut definitions = design
                             .children()
                             .filter(|n| tag(*n) == "Layer" && n.attribute("Self") == Some(id));
@@ -353,7 +352,6 @@ impl Importer<'_> {
                             .master_layers
                             .insert(id.into(), xml.into());
                     }
-                }
                 if let Some(uri) = n.attribute("LinkResourceURI") {
                     let fallback = format!("Links/{}", uri.rsplit('/').next().unwrap_or(""));
                     if let Some((name, bytes)) = self

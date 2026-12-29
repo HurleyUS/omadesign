@@ -107,7 +107,7 @@ pub fn read(bytes: &[u8], name: &str) -> Result<(Document, Vec<String>), String>
         doc.layers.push(Layer::vector("Layer 1"));
     }
     match base {
-        0 | 1 | 2 => {}
+        0..=2 => {}
         other => p.warn(format!(
             "GIMP color type {other} is treated as RGB. Save .oma after checking the result."
         )),
@@ -117,6 +117,16 @@ pub fn read(bytes: &[u8], name: &str) -> Result<(Document, Vec<String>), String>
     }
     doc.validate_hierarchy()?;
     Ok((doc, p.warnings))
+}
+
+#[derive(Clone, Copy)]
+struct PixelSpec {
+    width: u32,
+    height: u32,
+    kind: u32,
+    compression: u8,
+    bpc: u32,
+    base: u32,
 }
 
 fn bytes_per_channel(precision: u32, warnings: &mut Vec<String>) -> Result<u32, String> {
@@ -281,8 +291,8 @@ impl<'a> Parser<'a> {
                         return Err("GIMP group path is not aligned".into());
                     }
                     path = payload
-                        .chunks_exact(4)
-                        .map(|c| u32::from_be_bytes(c.try_into().unwrap()))
+                        .as_chunks::<4>().0.iter()
+                        .map(|c| u32::from_be_bytes(*c))
                         .collect();
                 }
                 PROP_LOCK_CONTENT | PROP_LOCK_POSITION | PROP_LOCK_ALPHA => {
@@ -314,12 +324,14 @@ impl<'a> Parser<'a> {
         } else {
             let pixels = self.pixels(
                 hierarchy,
-                width,
-                height,
-                kind,
-                compression,
-                bpc,
-                base,
+                PixelSpec {
+                    width,
+                    height,
+                    kind,
+                    compression,
+                    bpc,
+                    base,
+                },
                 colormap,
             )?;
             Layer::placed_raster(name, pixels, origin, Pt::new(width as f32, height as f32))
@@ -343,14 +355,17 @@ impl<'a> Parser<'a> {
     fn pixels(
         &mut self,
         hierarchy: u64,
-        width: u32,
-        height: u32,
-        kind: u32,
-        compression: u8,
-        bpc: u32,
-        base: u32,
+        spec: PixelSpec,
         colormap: &[[u8; 3]],
     ) -> Result<Pixels, String> {
+        let PixelSpec {
+            width,
+            height,
+            kind,
+            compression,
+            bpc,
+            base,
+        } = spec;
         if width == 0 || height == 0 {
             return Pixels::from_rgba(1, 1, vec![0, 0, 0, 0])
                 .ok_or_else(|| "Invalid empty GIMP layer".into());
@@ -654,7 +669,7 @@ fn decode_tile(
 }
 
 fn decode_rle(encoded: &[u8], tile_bytes: usize, bpp: usize) -> Result<Vec<u8>, String> {
-    if bpp == 0 || tile_bytes % bpp != 0 {
+    if bpp == 0 || !tile_bytes.is_multiple_of(bpp) {
         return Err("GIMP RLE tile depth is invalid".into());
     }
     let plane = tile_bytes / bpp;
@@ -787,7 +802,7 @@ fn apply_layer_mask(pixels: &mut Pixels, mask: &[u8]) -> Result<(), String> {
         return Err("GIMP mask dimensions do not match pixels".into());
     }
     let bytes = pixels.bytes_mut()?;
-    for (i, chunk) in bytes.chunks_exact_mut(4).enumerate() {
+    for (i, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         chunk[3] = ((u16::from(chunk[3]) * u16::from(mask[i])) / 255) as u8;
     }
     Ok(())
@@ -802,7 +817,7 @@ fn colormap_from(payload: &[u8]) -> Result<Vec<[u8; 3]>, String> {
         return Err("GIMP colormap is invalid".into());
     }
     Ok(payload[4..4 + count * 3]
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .map(|c| [c[0], c[1], c[2]])
         .collect())
 }
@@ -932,17 +947,27 @@ mod tests {
         }
     }
 
-    fn rgba_layer(
-        version: u32,
-        name: &str,
+    #[derive(Clone, Copy)]
+    struct TestRgbaLayer<'a> {
+        name: &'a str,
         width: u32,
         height: u32,
-        pixels: &[u8],
+        pixels: &'a [u8],
         origin: (i32, i32),
         compression: u8,
-        path: &[u32],
-        group: bool,
-    ) -> Vec<u8> {
+        path: &'a [u32],
+    }
+
+    fn rgba_layer(version: u32, layer: TestRgbaLayer<'_>, group: bool) -> Vec<u8> {
+        let TestRgbaLayer {
+            name,
+            width,
+            height,
+            pixels,
+            origin,
+            compression,
+            path,
+        } = layer;
         let mut w = Writer::new(version);
         w.u32(width.max(1));
         w.u32(height.max(1));
@@ -1079,26 +1104,28 @@ mod tests {
         let group_at = write_group(&mut w, "Top group", &[]);
         let red_at = write_rgba(
             &mut w,
-            "Hidden red",
-            1,
-            1,
-            &[250, 20, 10, 128],
-            (-2, 3),
-            compression,
-            &[0],
-            false,
+            TestRgbaLayer {
+                name: "Hidden red",
+                width: 1,
+                height: 1,
+                pixels: &[250, 20, 10, 128],
+                origin: (-2, 3),
+                compression,
+                path: &[0],
+            },
             false,
         );
         let blue_at = write_rgba(
             &mut w,
-            "Bottom blue",
-            2,
-            1,
-            &[10, 20, 250, 255, 10, 20, 250, 255],
-            (0, 0),
-            compression,
-            &[],
-            false,
+            TestRgbaLayer {
+                name: "Bottom blue",
+                width: 2,
+                height: 1,
+                pixels: &[10, 20, 250, 255, 10, 20, 250, 255],
+                origin: (0, 0),
+                compression,
+                path: &[],
+            },
             true,
         );
         w.patch_pointer(group_slot, group_at);
@@ -1127,18 +1154,16 @@ mod tests {
         at
     }
 
-    fn write_rgba(
-        w: &mut Writer,
-        name: &str,
-        width: u32,
-        height: u32,
-        pixels: &[u8],
-        origin: (i32, i32),
-        compression: u8,
-        path: &[u32],
-        _unused: bool,
-        visible: bool,
-    ) -> u64 {
+    fn write_rgba(w: &mut Writer, layer: TestRgbaLayer<'_>, visible: bool) -> u64 {
+        let TestRgbaLayer {
+            name,
+            width,
+            height,
+            pixels,
+            origin,
+            compression,
+            path,
+        } = layer;
         let at = w.data.len() as u64;
         w.u32(width);
         w.u32(height);
@@ -1219,7 +1244,19 @@ mod tests {
 
     #[test]
     fn reads_64bit_pointers_and_zlib_tiles() {
-        let bytes = rgba_layer(11, "Zlib", 1, 1, &[9, 8, 7, 255], (4, 5), 2, &[], false);
+        let bytes = rgba_layer(
+            11,
+            TestRgbaLayer {
+                name: "Zlib",
+                width: 1,
+                height: 1,
+                pixels: &[9, 8, 7, 255],
+                origin: (4, 5),
+                compression: 2,
+                path: &[],
+            },
+            false,
+        );
         let (doc, _) = read(&bytes, "Wide").unwrap();
         assert_eq!(
             doc.layers[0].kind.pixels().unwrap().data.as_slice(),

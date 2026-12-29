@@ -50,7 +50,7 @@ fn resource(out: &mut Vec<u8>, id: u16, data: &[u8]) {
     out.extend_from_slice(&[0, 0]);
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(data);
-    if data.len() % 2 != 0 {
+    if !data.len().is_multiple_of(2) {
         out.push(0);
     }
 }
@@ -102,7 +102,7 @@ impl Info {
             at += 4;
             let raw = data.get(at..at.checked_add(n.checked_mul(2)?)?)?;
             at += n * 2;
-            let units: Vec<u16> = raw.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).take_while(|u| *u != 0).collect();
+            let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes([b[0], b[1]])).take_while(|u| *u != 0).collect();
             names.push(String::from_utf16(&units).ok()?);
         }
         self.names = names;
@@ -111,7 +111,7 @@ impl Info {
     fn read_display(&mut self, data: &[u8]) -> Option<()> {
         let body = data.get(4..)?;
         self.display = body
-            .chunks_exact(13)
+            .as_chunks::<13>().0.iter()
             .map(|c| {
                 let u = |i: usize| u16::from_be_bytes([c[i], c[i + 1]]);
                 (u(0), [u(2), u(4), u(6)], u(10), c[12])
@@ -119,17 +119,32 @@ impl Info {
             .collect();
         Some(())
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ChannelLayout {
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) depth: u16,
+    pub(super) first: usize,
+    pub(super) count: usize,
+}
+
+impl Info {
     /// Build saved channels from the merged image's extra planes.
     pub(super) fn channels(
         &self,
         samples: &[u8],
-        w: u32,
-        h: u32,
-        depth: u16,
-        first: usize,
-        count: usize,
+        layout: ChannelLayout,
         warnings: &mut Vec<String>,
     ) -> Result<Vec<Channel>, String> {
+        let ChannelLayout {
+            w,
+            h,
+            depth,
+            first,
+            count,
+        } = layout;
         let bytes = depth as usize / 8;
         let n = w as usize * h as usize;
         let mut out = Vec::new();

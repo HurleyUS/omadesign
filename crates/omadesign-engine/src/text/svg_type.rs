@@ -204,7 +204,8 @@ impl Layout {
 }
 
 pub(crate) fn paint_tree(run: &TypeRun, fill: bool) -> Option<Arc<usvg::Tree>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u64), Arc<usvg::Tree>>>> = OnceLock::new();
+    type PaintTreeCache = Mutex<HashMap<(String, u64), Arc<usvg::Tree>>>;
+    static CACHE: OnceLock<PaintTreeCache> = OnceLock::new();
     let mut source = source(run)?;
     let xml = roxmltree::Document::parse(&source).ok()?;
     let mut edits = Vec::new();
@@ -590,12 +591,10 @@ pub(crate) fn capture(
             for ancestor in node.ancestors().skip(1).filter(|n| n.is_element()) {
                 if let Some(value) =
                     crate::formats::svg::cascaded_property(ancestor, &sheet, property)
-                {
-                    if !matches!(value.as_str(), "inherit" | "unset") {
+                    && !matches!(value.as_str(), "inherit" | "unset") {
                         attributes.insert((*property).into(), value);
                         break;
                     }
-                }
             }
         }
         for key in [
@@ -705,7 +704,8 @@ fn font_attributes(path: &str) -> String {
 /// Find the installed family of an exact font program.
 /// Args: native font reference. Returns a family only for an identical installed face.
 fn installed_family(path: &str) -> Option<String> {
-    static CACHE: OnceLock<Mutex<HashMap<(u64, u64, String), Option<String>>>> = OnceLock::new();
+    type FamilyCache = Mutex<HashMap<(u64, u64, String), Option<String>>>;
+    static CACHE: OnceLock<FamilyCache> = OnceLock::new();
     let key = (
         super::INSTALLED_REVISION.load(std::sync::atomic::Ordering::Relaxed),
         super::FONT_REVISION.load(std::sync::atomic::Ordering::Relaxed),
@@ -792,28 +792,34 @@ fn paint_defaults(attributes: &BTreeMap<String, String>, out: &mut String) {
     }
 }
 
+struct NodeWriteContext<'a> {
+    run: &'a TypeRun,
+    cursor: &'a mut usize,
+    out: &'a mut String,
+    metrics: Option<&'a Layout>,
+}
+
 fn write_nodes(
     node: &TextNode,
-    run: &TypeRun,
-    cursor: &mut usize,
     range: std::ops::Range<usize>,
-    out: &mut String,
     root: bool,
     leaf_bound: bool,
-    metrics: Option<&Layout>,
+    ctx: &mut NodeWriteContext<'_>,
 ) {
+    let run = ctx.run;
+    let metrics = ctx.metrics;
     match node {
         TextNode::Characters { count } => {
-            let start = *cursor;
+            let start = *ctx.cursor;
             let end = (start + *count).min(run.content.chars().count());
-            *cursor = start + *count;
+            *ctx.cursor = start + *count;
             let a = start.max(range.start);
             let b = end.min(range.end);
             if a >= b {
                 return;
             }
             if leaf_bound {
-                out.push_str(&escape(
+                ctx.out.push_str(&escape(
                     &run.content[super::char_to_byte(&run.content, a)
                         ..super::char_to_byte(&run.content, b)],
                 ));
@@ -927,9 +933,9 @@ fn write_nodes(
                     attrs.push_str(&format!(" style=\"{}\"", escape(&css)));
                 }
                 if attrs.is_empty() {
-                    out.push_str(&escape(text));
+                    ctx.out.push_str(&escape(text));
                 } else {
-                    out.push_str(&format!("<tspan{attrs}>{}</tspan>", escape(text)));
+                    ctx.out.push_str(&format!("<tspan{attrs}>{}</tspan>", escape(text)));
                 }
             }
         }
@@ -957,8 +963,9 @@ fn write_nodes(
             let leaf_override = count
                 .filter(|count| {
                     *count > 0
-                        && *cursor >= range.start
-                        && cursor
+                        && *ctx.cursor >= range.start
+                        && ctx
+                            .cursor
                             .checked_add(*count)
                             .is_some_and(|end| end <= range.end)
                 })
@@ -966,7 +973,7 @@ fn write_nodes(
                     if run.manual_kern.values().any(|v| *v != 0.) {
                         return None;
                     }
-                    let spans = run.character_style_runs(*cursor, *cursor + count);
+                    let spans = run.character_style_runs(*ctx.cursor, *ctx.cursor + count);
                     if spans.len() != 1 {
                         return None;
                     }
@@ -996,9 +1003,9 @@ fn write_nodes(
                     rest.kerning = None;
                     (rest == crate::geom::CharSpan::default()).then_some(style)
                 });
-            out.push_str(&format!("<{name}"));
+            ctx.out.push_str(&format!("<{name}"));
             if root {
-                paint_defaults(attributes, out);
+                paint_defaults(attributes, ctx.out);
             }
             let mut css = String::new();
             for (key, value) in attributes {
@@ -1069,13 +1076,13 @@ fn write_nodes(
                     css.push_str(&format!("{key}:{value};"));
                     continue;
                 }
-                out.push_str(&format!(" {key}=\"{}\"", escape(&value)));
+                ctx.out.push_str(&format!(" {key}=\"{}\"", escape(&value)));
             }
             if root
                 && overrides_font(run)
                 && !leaf_override.as_ref().is_some_and(|s| s.font.is_some())
             {
-                out.push_str(&font_attributes(&run.font));
+                ctx.out.push_str(&font_attributes(&run.font));
                 if !run.font_variations.is_empty() {
                     css.push_str(&format!(
                         "font-variation-settings:{};",
@@ -1085,7 +1092,7 @@ fn write_nodes(
             }
             if let Some(style) = &leaf_override {
                 if style.hscale.is_some() || style.vscale.is_some() {
-                    out.push_str(&format!(
+                    ctx.out.push_str(&format!(
                         " {}=\"{}\"",
                         scaling::MARKER,
                         escape(&scaling::marker(style))
@@ -1093,7 +1100,7 @@ fn write_nodes(
                 }
                 let mut features = if style.kerning.is_some() {
                     metrics
-                        .and_then(|m| m.styles.iter().find(|(at, _)| *at == *cursor))
+                        .and_then(|m| m.styles.iter().find(|(at, _)| *at == *ctx.cursor))
                         .map(|(_, s)| s.features.iter().copied().collect::<BTreeMap<_, _>>())
                         .unwrap_or_default()
                 } else {
@@ -1115,10 +1122,10 @@ fn write_nodes(
                     ));
                 }
                 if let Some(font) = &style.font {
-                    out.push_str(&font_attributes(font));
+                    ctx.out.push_str(&font_attributes(font));
                 }
                 if style.font_variations.is_some() {
-                    let axes = super::variations::at(run, *cursor);
+                    let axes = super::variations::at(run, *ctx.cursor);
                     css.push_str(&format!(
                         "font-variation-settings:{};",
                         if axes.is_empty() {
@@ -1130,22 +1137,13 @@ fn write_nodes(
                 }
             }
             if !css.is_empty() {
-                out.push_str(&format!(" style=\"{}\"", escape(&css)));
+                ctx.out.push_str(&format!(" style=\"{}\"", escape(&css)));
             }
-            out.push('>');
+            ctx.out.push('>');
             for child in children {
-                write_nodes(
-                    child,
-                    run,
-                    cursor,
-                    range.clone(),
-                    out,
-                    false,
-                    leaf_override.is_some(),
-                    metrics,
-                );
+                write_nodes(child, range.clone(), false, leaf_override.is_some(), ctx);
             }
-            out.push_str(&format!("</{name}>"));
+            ctx.out.push_str(&format!("</{name}>"));
         }
     }
 }
@@ -1153,8 +1151,8 @@ fn write_nodes(
 /// Share SVG font selection and external resource restrictions.
 /// Args: none. Returns options using one installed-font database and cached native font bytes.
 pub(crate) fn options() -> usvg::Options<'static> {
-    static DB: OnceLock<std::sync::Mutex<Option<(u64, Arc<usvg::fontdb::Database>)>>> =
-        OnceLock::new();
+    type CachedFontDb = Option<(u64, Arc<usvg::fontdb::Database>)>;
+    static DB: OnceLock<std::sync::Mutex<CachedFontDb>> = OnceLock::new();
     let mut options = usvg::Options::default();
     let revision = super::INSTALLED_REVISION.load(std::sync::atomic::Ordering::Relaxed);
     let mut cached = DB
@@ -1223,7 +1221,6 @@ pub(crate) fn options() -> usvg::Options<'static> {
                 weight: usvg::fontdb::Weight(font.weight()),
                 style: font.style().into(),
                 stretch: font.stretch().into(),
-                ..Default::default()
             });
         }
         selector(font, db)
@@ -1382,15 +1379,18 @@ fn plain_fragment(run: &TypeRun, range: std::ops::Range<usize>) -> String {
     })
     .flatten();
     let mut out = String::new();
+    let mut cursor = 0;
     write_nodes(
         &run.svg_text.as_ref().unwrap().root,
-        run,
-        &mut 0,
         range,
-        &mut out,
         true,
         false,
-        metrics.as_deref(),
+        &mut NodeWriteContext {
+            run,
+            cursor: &mut cursor,
+            out: &mut out,
+            metrics: metrics.as_deref(),
+        },
     );
     out
 }
@@ -1696,7 +1696,8 @@ pub fn layout(run: &TypeRun) -> Option<Arc<Layout>> {
 }
 
 fn layout_source(run: &TypeRun, source: String, content: &str) -> Option<Arc<Layout>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String, u64), Arc<Layout>>>> = OnceLock::new();
+    type LayoutCache = Mutex<HashMap<(String, String, u64), Arc<Layout>>>;
+    static CACHE: OnceLock<LayoutCache> = OnceLock::new();
     let key = (
         source.clone(),
         content.to_owned(),
@@ -1851,8 +1852,7 @@ fn layout_tree(
                 if let Some(character) = order
                     .iter()
                     .find(|c| c.node == node_index && c.text_index == glyph.text_index)
-                {
-                    if let Some(font) = font {
+                    && let Some(font) = font {
                         let (units, point) = tree
                             .fontdb()
                             .with_face_data(glyph.font, |bytes, index| {
@@ -1935,7 +1935,6 @@ fn layout_tree(
                                 )),
                         });
                     }
-                }
                 let chars: Vec<_> = glyph.text.chars().filter(|c| !bidi_control(*c)).collect();
                 if chars.is_empty() {
                     continue;
@@ -2125,10 +2124,8 @@ fn flow_source_root(run: &TypeRun) -> TextNode {
     let Ok(xml) = roxmltree::Document::parse(&fragment) else {
         return svg.root.clone();
     };
-    let mut root = collect(xml.root_element(), &sheet(&xml), &mut String::new(), true)
-        .unwrap_or_else(|| svg.root.clone());
-
-    root
+    collect(xml.root_element(), &sheet(&xml), &mut String::new(), true)
+        .unwrap_or_else(|| svg.root.clone())
 }
 
 fn flow_fragment(run: &TypeRun, flow: &Flow) -> String {
@@ -2249,7 +2246,7 @@ fn flow_fragment(run: &TypeRun, flow: &Flow) -> String {
             let inner = node
                 .children()
                 .next()
-                .zip(node.children().last())
+                .zip(node.children().next_back())
                 .map_or("", |(first, last)| {
                     &fragment[first.range().start..last.range().end]
                 });
@@ -2398,15 +2395,13 @@ pub(crate) fn prepare_flow(source: &str) -> Result<Option<String>, String> {
         ] {
             if let Some(value) = crate::formats::svg::cascaded_property(node, &sheet, key)
                 .or_else(|| outer.get(key).cloned())
-            {
-                if safe_value(&value) {
+                && safe_value(&value) {
                     if key == "mix-blend-mode" {
                         wrapper.push_str(&format!(" style=\"mix-blend-mode:{}\"", escape(&value)));
                     } else {
                         wrapper.push_str(&format!(" {key}=\"{}\"", escape(&value)));
                     }
                 }
-            }
         }
         if !wrapper.is_empty() {
             fragment = format!("<g{wrapper}>{fragment}</g>");

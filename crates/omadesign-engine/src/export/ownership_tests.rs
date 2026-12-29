@@ -192,7 +192,7 @@ fn admitted_queued_output_lives_through_real_cancelled_and_failed_file_writes() 
         )
         .unwrap();
     let mut state = 0x1836a7f1u32;
-    for pixel in samples.as_mut_slice().chunks_exact_mut(4) {
+    for pixel in samples.as_mut_slice().as_chunks_mut::<4>().0 {
         for channel in &mut pixel[..3] {
             state ^= state << 13;
             state ^= state >> 17;

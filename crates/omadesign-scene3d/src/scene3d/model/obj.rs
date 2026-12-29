@@ -171,7 +171,8 @@ pub fn parse(bytes: &[u8], resolve: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<
     let mut materials: Vec<Material> = vec![];
     let mut textures: Vec<Arc<Texture>> = vec![];
     // One primitive per material, in order of first use.
-    let mut prims: Vec<(Option<usize>, Primitive, HashMap<Key, u32>, Vec<bool>)> = vec![];
+    type PrimBucket = (Option<usize>, Primitive, HashMap<Key, u32>, Vec<bool>);
+    let mut prims: Vec<PrimBucket> = vec![];
     let mut current: Option<usize> = None;
     let mut smooth = 0u32;
     let mut flat_id = 1u32 << 31;

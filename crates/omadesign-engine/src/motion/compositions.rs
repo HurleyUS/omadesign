@@ -83,7 +83,7 @@ impl Composition {
             return None;
         }
         let time = super::eval_keys(&self.time_remap, time, self.end)
-            .unwrap_or_else(|| self.source_start + (time - self.start) * self.speed);
+            .unwrap_or(self.source_start + (time - self.start) * self.speed);
         let duration = self.document.motion.duration.max(0.01);
         Some(if self.looped {
             time.rem_euclid(duration)

@@ -37,7 +37,7 @@ impl Surface {
             return Err("Invalid display pixel dimensions".into());
         }
         let mut out = Self::new(w, h)?;
-        for (dst, src) in out.pixels_mut().iter_mut().zip(bytes.chunks_exact(4)) {
+        for (dst, src) in out.pixels_mut().iter_mut().zip(bytes.as_chunks::<4>().0) {
             *dst = tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
         }
         Ok(out)
@@ -58,6 +58,8 @@ impl Surface {
     }
     /// Keep accidental surface clones fallible even through Pixmap's Deref API.
     /// Args: none. Returns a separately admitted copy.
+    // Intentionally shadows `tiny_skia::Pixmap::clone` via `Deref` so clones stay fallible & memory-admitted.
+    #[allow(clippy::should_implement_trait)]
     pub fn clone(&self) -> Result<Self, String> {
         self.try_clone()
     }

@@ -1511,7 +1511,7 @@ fn import_lottie_value(
     active: &mut Vec<String>,
 ) -> Result<LottieImport, String> {
     let Some(layers) = v.get("layers").and_then(Value::as_array) else {
-        return Err(import_failure(&v));
+        return Err(import_failure(v));
     };
     let w = js_f32(&v["w"]).unwrap_or(1280.0);
     let h = js_f32(&v["h"]).unwrap_or(800.0);
@@ -1589,7 +1589,7 @@ fn import_lottie_value(
         shapes.push(shape);
     }
     if shapes.is_empty() && motion.compositions.is_empty() {
-        return Err(import_failure(&v));
+        return Err(import_failure(v));
     }
     Ok(LottieImport {
         width: w,
@@ -1656,13 +1656,12 @@ fn animation_json_from_dotlottie(bytes: &[u8]) -> Result<String, String> {
         stored.insert(key, file.name().to_string());
     }
     let mut paths = Vec::new();
-    if let Some(manifest) = zip_text(&mut archive, &stored, "manifest.json")? {
-        if let Ok(manifest) = serde_json::from_str::<Value>(&manifest) {
+    if let Some(manifest) = zip_text(&mut archive, &stored, "manifest.json")?
+        && let Ok(manifest) = serde_json::from_str::<Value>(&manifest) {
             for path in manifest_animation_paths(&manifest) {
                 push_new(&mut paths, path);
             }
         }
-    }
     let mut found: Vec<String> = stored
         .keys()
         .filter(|name| is_packaged_animation(name))
@@ -1695,17 +1694,14 @@ fn manifest_animation_paths(manifest: &Value) -> Vec<String> {
         .get("file")
         .or_else(|| animation.get("path"))
         .and_then(Value::as_str)
-    {
-        if let Some(file) = normalize_zip_path(file) {
+        && let Some(file) = normalize_zip_path(file) {
             paths.push(file);
         }
-    }
-    if let Some(id) = animation.get("id").and_then(Value::as_str) {
-        if animation_id_ok(id) {
+    if let Some(id) = animation.get("id").and_then(Value::as_str)
+        && animation_id_ok(id) {
             paths.push(format!("animations/{id}.json"));
             paths.push(format!("a/{id}.json"));
         }
-    }
     paths
 }
 

@@ -120,6 +120,8 @@ function createStubToolchain(
     cargoLogFile = '',
     envDumpFile = '',
     workspaceCrates = WORKSPACE_CRATES,
+    domainClippyStdout = '{"reason":"build-finished","success":true}\n',
+    domainClippyExitCode = 0,
   } = {},
 ) {
   fs.mkdirSync(binDir, { recursive: true });
@@ -131,6 +133,9 @@ function createStubToolchain(
       id: `${n} 0.6.10 (path+file:///repo)`,
     })),
   });
+
+  const domainStdoutFile = path.join(binDir, '.domain-clippy.stdout');
+  fs.writeFileSync(domainStdoutFile, domainClippyStdout);
 
   const logSnippet = cargoLogFile
     ? `printf '%s\\n' "$*" >> ${JSON.stringify(cargoLogFile)}\n`
@@ -148,6 +153,13 @@ set -euo pipefail
 ${logSnippet}${envSnippet}case "\${1:-}" in
   --version) echo "cargo 1.90.0-stub" ;;
   metadata) printf '%s\\n' '${metaJson}' ;;
+  clippy)
+    if [[ " $* " == *" --message-format=json "* ]]; then
+      cat ${JSON.stringify(domainStdoutFile)}
+      exit ${Number(domainClippyExitCode)}
+    fi
+    exit 0
+    ;;
   *) exit 0 ;;
 esac
 `,
@@ -652,6 +664,14 @@ test('ci-local.sh CLI options, strict bool/int validation, strict vs skip-gitlea
           `Expected workspace clippy without -D warnings under --strict alone:\n${calls.join('\n')}`,
         );
         assert.ok(
+          calls.some(
+            (c) =>
+              c ===
+              'clippy --locked -p omadesign-core -p omadesign-scene3d -p omadesign-ml -p omadesign-engine -p omadesign-plugins -p omadesign-clipboard -p omadesign-content --lib --tests --message-format=json',
+          ),
+          `Expected unconditional zero-thrash domain-crate JSON clippy gate:\n${calls.join('\n')}`,
+        );
+        assert.ok(
           calls.some((c) => c === 'clippy --locked -p omadesign-lcms -p omadesign-libraw --tests -- -D warnings'),
           `Expected unconditional FFI --tests -D warnings clippy:\n${calls.join('\n')}`,
         );
@@ -668,6 +688,14 @@ test('ci-local.sh CLI options, strict bool/int validation, strict vs skip-gitlea
         assert.ok(
           calls.some((c) => c === 'clippy --frozen --workspace --lib --bin omadesign -- -D warnings'),
           `Expected --frozen and -- -D warnings:\n${calls.join('\n')}`,
+        );
+        assert.ok(
+          calls.some(
+            (c) =>
+              c ===
+              'clippy --frozen -p omadesign-core -p omadesign-scene3d -p omadesign-ml -p omadesign-engine -p omadesign-plugins -p omadesign-clipboard -p omadesign-content --lib --tests --message-format=json -- -D warnings',
+          ),
+          `Expected --frozen and -- -D warnings on domain-crate clippy gate:\n${calls.join('\n')}`,
         );
         assert.ok(
           calls.some((c) => c === 'clippy --frozen -p omadesign-lcms -p omadesign-libraw --tests -- -D warnings'),
@@ -963,7 +991,8 @@ test('ci-local.sh hardens TMPDIR/XDG, dynamic env scrubbing, symlinks, workspace
     assert.match(dumped, /^XDG_STATE_HOME=.*omadesign-ci-work\.[^/\n]+\/xdg\/state$/m);
     assert.match(dumped, /^XDG_RUNTIME_DIR=.*omadesign-ci-work\.[^/\n]+\/xdg\/runtime$/m);
 
-    // verify_workspace_coverage detects crate drift.
+    // verify_workspace_coverage detects both added (missing) and removed (extra) crate drift
+    // across both test coverage and strict-clippy classification.
     const driftBin = path.join(root, 'drift-bin');
     createStubToolchain(driftBin, {
       workspaceCrates: [...WORKSPACE_CRATES, 'omadesign-unscheduled'],
@@ -971,6 +1000,16 @@ test('ci-local.sh hardens TMPDIR/XDG, dynamic env scrubbing, symlinks, workspace
     res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir: driftBin, repoDir }));
     assert.equal(res.code, 1, res.output);
     assert.match(res.output, /Workspace crate test coverage drift/);
+    assert.match(res.output, /Workspace crate strict-clippy coverage drift/);
+
+    const shrinkBin = path.join(root, 'shrink-bin');
+    createStubToolchain(shrinkBin, {
+      workspaceCrates: WORKSPACE_CRATES.filter((c) => c !== 'omadesign-content'),
+    });
+    res = await runCiLocal([], buildCleanEnv({ homeDir, tmpDir, binDir: shrinkBin, repoDir }));
+    assert.equal(res.code, 1, res.output);
+    assert.match(res.output, /Workspace crate test coverage drift/);
+    assert.match(res.output, /Workspace crate strict-clippy coverage drift/);
   });
 
   // Missing git when .git exists (with python3/stat/readlink on minimal PATH) fails closed.
@@ -1693,4 +1732,155 @@ esac
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('ci-local.sh domain-crate strict Clippy gate fails closed on domain warnings, errors/ICEs, bad package_id, bad/empty JSON, and cargo exit while ignoring vendored warnings', async () => {
+  await withFixture(async ({ root, homeDir, tmpDir, repoDir }) => {
+    const buildFinishedOk = JSON.stringify({ reason: 'build-finished', success: true });
+    const runCase = async (name, opts) => {
+      const caseBin = path.join(root, `domain-bin-${name}`);
+      const cargoLog = path.join(root, `domain-log-${name}.txt`);
+      fs.writeFileSync(cargoLog, '');
+      createStubToolchain(caseBin, { cargoLogFile: cargoLog, ...opts });
+      const res = await runCiLocal(
+        ['--strict'],
+        buildCleanEnv({ homeDir, tmpDir, binDir: caseBin, repoDir }),
+      );
+      const calls = fs.readFileSync(cargoLog, 'utf8').trim().split('\n').filter(Boolean);
+      return { res, calls };
+    };
+
+    // 1) Cargo 1.98 URL package_id without '@' (path segment name) warning in omadesign-core fails closed before Stage 3.
+    {
+      const warnCore = JSON.stringify({
+        reason: 'compiler-message',
+        package_id: 'path+file:///repo/crates/omadesign-core#0.6.10',
+        message: {
+          level: 'warning',
+          message: 'synthetic domain warning',
+          rendered: 'warning: synthetic domain warning in omadesign-core\n',
+        },
+      });
+      const { res, calls } = await runCase('warn-core', {
+        domainClippyStdout: `${warnCore}\n${buildFinishedOk}\n`,
+      });
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /synthetic domain warning in omadesign-core/);
+      assert.match(res.output, /Fail-closed domain-crate Clippy gate failed/);
+      assert.ok(
+        !calls.some((c) => c.startsWith('test ')),
+        `Stage 3/4 cargo test must not run after domain-crate Clippy failure:\n${calls.join('\n')}`,
+      );
+    }
+
+    // 2) Cargo 1.98 URL package_id with '#name@ver' (where dir name differs) warning in omadesign-engine fails closed.
+    {
+      const warnEngine = JSON.stringify({
+        reason: 'compiler-message',
+        package_id: 'path+file:///repo/crates/custom-dir#omadesign-engine@0.6.10',
+        message: {
+          level: 'warning',
+          message: 'synthetic engine warning',
+          rendered: 'warning: synthetic engine warning\n',
+        },
+      });
+      const { res, calls } = await runCase('warn-engine', {
+        domainClippyStdout: `${warnEngine}\n${buildFinishedOk}\n`,
+      });
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /synthetic engine warning/);
+      assert.ok(!calls.some((c) => c.startsWith('test ')), calls.join('\n'));
+    }
+
+    // 3) Vendored non-domain warning (resvg) with build-finished success=true passes cleanly.
+    {
+      const warnResvg = JSON.stringify({
+        reason: 'compiler-message',
+        package_id: 'path+file:///repo/vendor/resvg#0.47.0',
+        message: {
+          level: 'warning',
+          message: 'deprecated trait in vendored resvg',
+          rendered: 'warning: deprecated trait in vendored resvg\n',
+        },
+      });
+      const { res, calls } = await runCase('warn-resvg', {
+        domainClippyStdout: `${warnResvg}\n${buildFinishedOk}\n`,
+      });
+      assert.equal(res.code, 0, res.output);
+      assert.match(res.output, /Domain-crate strict Clippy gate OK \(7 crates, 0 warnings\)/);
+      assert.ok(calls.some((c) => c.startsWith('test ')), calls.join('\n'));
+    }
+
+    // 4) Compiler ICE / error-prefixed level fails closed even if cargo exited 0.
+    {
+      const iceMsg = JSON.stringify({
+        reason: 'compiler-message',
+        package_id: 'path+file:///repo/vendor/resvg#0.47.0',
+        message: {
+          level: 'error: internal compiler error',
+          message: 'synthetic ICE',
+          rendered: 'error: internal compiler error: synthetic ICE\n',
+        },
+      });
+      const { res, calls } = await runCase('ice', {
+        domainClippyStdout: `${iceMsg}\n${buildFinishedOk}\n`,
+      });
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /synthetic ICE/);
+      assert.ok(!calls.some((c) => c.startsWith('test ')), calls.join('\n'));
+    }
+
+    // 5) Missing/unparseable package_id on warning fails closed.
+    {
+      const badPkg = JSON.stringify({
+        reason: 'compiler-message',
+        package_id: 'unparseable-id',
+        message: {
+          level: 'warning',
+          message: 'warning with bad pkg id',
+          rendered: 'warning: warning with bad pkg id\n',
+        },
+      });
+      const { res, calls } = await runCase('bad-pkg', {
+        domainClippyStdout: `${badPkg}\n${buildFinishedOk}\n`,
+      });
+      assert.equal(res.code, 1, res.output);
+      assert.match(res.output, /Unparseable package_id/);
+      assert.ok(!calls.some((c) => c.startsWith('test ')), calls.join('\n'));
+    }
+
+    // 6) Malformed JSON, non-object JSON, and empty stdout (missing build-finished) all fail closed.
+    for (const [label, payload, expected] of [
+      ['malformed', 'not-json\n', /Malformed JSON/],
+      ['non-object', '[1, 2, 3]\n', /Non-object JSON/],
+      ['empty', '', /did not emit build-finished success=true/],
+      ['failed-build-finished', `${JSON.stringify({ reason: 'build-finished', success: false })}\n`, /did not emit build-finished success=true/],
+    ]) {
+      const { res, calls } = await runCase(label, { domainClippyStdout: payload });
+      assert.equal(res.code, 1, `${label}: ${res.output}`);
+      assert.match(res.output, expected, `${label}: ${res.output}`);
+      assert.ok(!calls.some((c) => c.startsWith('test ')), `${label}: ${calls.join('\n')}`);
+    }
+
+    // 7) Non-zero cargo exit prints rendered diagnostics and fails closed before Stage 3.
+    {
+      const errDiag = JSON.stringify({
+        reason: 'compiler-message',
+        package_id: 'path+file:///repo/crates/omadesign-core#0.6.10',
+        message: {
+          level: 'error',
+          message: 'compile failure',
+          rendered: 'error: compile failure in omadesign-core\n',
+        },
+      });
+      const { res, calls } = await runCase('cargo-exit-101', {
+        domainClippyStdout: `${errDiag}\n`,
+        domainClippyExitCode: 101,
+      });
+      assert.notEqual(res.code, 0, res.output);
+      assert.match(res.output, /compile failure in omadesign-core/);
+      assert.match(res.output, /exited with code 101/);
+      assert.ok(!calls.some((c) => c.startsWith('test ')), calls.join('\n'));
+    }
+  });
 });

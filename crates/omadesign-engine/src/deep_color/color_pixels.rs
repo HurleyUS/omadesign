@@ -66,14 +66,13 @@ impl Pixels {
         if color.intent > 3 {
             return Err("Invalid document rendering intent".into());
         }
-        if let Some(native) = &self.native {
-            if native.cmyk.is_some() == (color.model == cms::Model::Cmyk) && native.icc_profile.as_slice() == color.icc_profile.as_slice() {
+        if let Some(native) = &self.native
+            && native.cmyk.is_some() == (color.model == cms::Model::Cmyk) && native.icc_profile.as_slice() == color.icc_profile.as_slice() {
                 let mut out = if native.intent == color.intent || native.icc_profile.is_empty() {self.clone()}
                 else if let Some(inks) = &native.cmyk {Self::from_cmyk_allocation(self.w,self.h,color.depth,inks.clone(),color.icc_profile.clone(),color.intent)?}
                 else {let mut copy = self.clone();copy.assign_rgb_profile(color.icc_profile.clone(),color.intent)?;copy};
                 let n = out.native.as_mut().unwrap();n.intent = color.intent;n.depth = color.depth;return Ok(out);
             }
-        }
         let source = self.samples()?;
         let display = if let Some(native) = &self.native {
             if let Some(inks) = &native.cmyk {
@@ -101,7 +100,7 @@ impl Pixels {
             let rgba = out.samples()?;
             let converted = cms::transform_alpha(&rgba,cms::Model::Cmyk,&native.icc_profile,false,native.intent)?;
             let authored =
-                storage::collect(converted.chunks_exact(5).enumerate().flat_map(|(i, c)| {
+                storage::collect(converted.as_chunks::<5>().0.iter().enumerate().flat_map(|(i, c)| {
                     let a = rgba[i * 4 + 3];
                     if rgba[i * 4..i * 4 + 3] == native.samples[i * 4..i * 4 + 3] {
                         [
@@ -165,7 +164,7 @@ impl Pixels {
         Some((|| {
             let mut output = resources::global()
                 .allocate_now::<f32, _>(storage::count(w, h, 5)?, &storage::check)?;
-            for (i, dst) in output.as_mut_slice().chunks_exact_mut(5).enumerate() {
+            for (i, dst) in output.as_mut_slice().as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 let x = ((i % w as usize) as f32 + 0.5) * self.w as f32 / w as f32 - 0.5;
                 let y = ((i / w as usize) as f32 + 0.5) * self.h as f32 / h as f32 - 0.5;
                 let (ix, iy) = (x.floor() as i64, y.floor() as i64);

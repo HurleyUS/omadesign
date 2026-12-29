@@ -27,7 +27,8 @@ pub fn character_metrics(run: &TypeRun, index: usize) -> CharSpan {
 /// Args: selected font/coordinates and glyph ID. Returns original normalized outlines.
 pub(super) fn glyph_contours(run: &TypeRun, id: u16) -> Arc<Vec<Vec<Pt>>> {
     type Key = (String, Vec<([u8; 4], u32)>, u64, u16);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Vec<Vec<Pt>>>>>> = OnceLock::new();
+    type Contours = Arc<Vec<Vec<Pt>>>;
+    static CACHE: OnceLock<Mutex<HashMap<Key, Contours>>> = OnceLock::new();
     let key = (
         run.font.clone(),
         run.font_variations.key(),
@@ -681,7 +682,7 @@ mod svg_type_native_acceptance {
             locked: false,
         };
         let plain =
-            crate::text_geometry::layout_frame(&story, &story, 0, &[obstacle.clone()], false);
+            crate::text_geometry::layout_frame(&story, &story, 0, std::slice::from_ref(&obstacle), false);
         assert!(!plain.contours.is_empty());
         assert!(plain.caret_heights.iter().any(|(i, h)| *i == 0 && *h > 95.));
         let mut shifted = obstacle;

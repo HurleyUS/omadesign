@@ -128,8 +128,7 @@ fn shared_raw_samples_keep_legacy_json_array_and_restore_admission() {
     let mut restored: RawImage = serde_json::from_str(&encoded).unwrap();
     let before = resources::global().retained(&restored.pixels).unwrap();
     restored.admit_memory(&Cancellation::default()).unwrap();
-    assert_eq!(
-        true,
+    assert!(
         std::sync::Arc::ptr_eq(&before, restored.memory.as_ref().unwrap()),
         "restored samples must reuse their preallocation lease"
     );

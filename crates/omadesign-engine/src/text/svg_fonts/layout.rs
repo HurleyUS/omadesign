@@ -106,15 +106,14 @@ impl Embedded {
             }
         }
         body.push_str("</text>");
-        if let Some(frame) = run.frame.as_ref() {
-            if frame.overflow != crate::geom::Overflow::Visible
-                || run.thread.as_ref().is_some_and(|t| t.next.is_some())
+        if let Some(frame) = run.frame.as_ref()
+            && (frame.overflow != crate::geom::Overflow::Visible
+                || run.thread.as_ref().is_some_and(|t| t.next.is_some()))
             {
                 let id = format!("oma-embedded-frame-{}", shape.id);
                 paints.definitions.push_str(&format!("<clipPath id=\"{id}\" clipPathUnits=\"userSpaceOnUse\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath>",run.origin.x,run.origin.y-run.px*0.85,frame.size.x.max(0.),frame.size.y.max(0.)));
                 body = format!("<g clip-path=\"url(#{id})\">{body}</g>");
             }
-        }
         Ok(format!(
             "<g transform=\"{}\"><defs>{}</defs>{body}</g>",
             crate::svg_source::matrix(matrix),

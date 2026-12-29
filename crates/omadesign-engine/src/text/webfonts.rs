@@ -79,11 +79,9 @@ pub(crate) fn load(
                 if let Some(weight) = declarations
                     .get("font-weight")
                     .and_then(|v| v.trim().parse::<u16>().ok())
-                {
-                    if (1..=1000).contains(&weight) {
+                    && (1..=1000).contains(&weight) {
                         info.weight = usvg::fontdb::Weight(weight);
                     }
-                }
                 if let Some(style) = declarations.get("font-style") {
                     info.style = match style.trim() {
                         "italic" => usvg::fontdb::Style::Italic,
@@ -227,9 +225,9 @@ fn substituted_face_reference(tokens:&[usvg::FontFamily], style:&std::collection
         _ => usvg::FontStyle::Normal,
     };
     let path=super::svg_type::substituted_path(tokens,weight,font_style)?;
-    let face=db.faces().find_map(|f| match &f.source {
-        usvg::fontdb::Source::File(p) | usvg::fontdb::Source::SharedFile(p,_) if *p==path => Some(f),
-        _ => None,
+    let face = db.faces().find(|f| match &f.source {
+        usvg::fontdb::Source::File(p) | usvg::fontdb::Source::SharedFile(p, _) => *p == path,
+        _ => false,
     });
     face.and_then(|f| reference(db,f.id))
 }
@@ -249,7 +247,7 @@ pub(crate) fn bind(svg:&mut super::svg_type::SvgText, db:&usvg::fontdb::Database
             let value=if let Some(id)=id {
                 if let Some(value)=references.get(id) {format!("'{value}'")} else {
                     let value=reference(db,*id).ok_or("Cannot retain this SVG text face within the existing font archive limits")?;
-                    references.insert(id.clone(),value.clone());format!("'{value}'")
+                    references.insert(*id,value.clone());format!("'{value}'")
                 }
             } else {super::svg_type::family_css(family)};
             if !families.contains(&value) {families.push(value);}

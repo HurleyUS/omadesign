@@ -150,8 +150,7 @@ mod tests {
                     f32::from_bits(0x3e800001),
                     0.75,
                     -0.,
-                ]
-                .into_iter(),
+                ],
             )
             .unwrap(),
         };

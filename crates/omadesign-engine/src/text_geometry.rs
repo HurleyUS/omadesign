@@ -620,11 +620,13 @@ mod tests {
         let a = path.point_and_tangent_at(25.);
         let b = path.point_and_tangent_at(path.length + 25.);
         assert!((a.0 - b.0).length() < 0.01);
-        let mut run = TypeRun::default();
-        run.on_path = Some(TextOnPath {
-            cache: Some(path),
+        let mut run = TypeRun {
+            on_path: Some(TextOnPath {
+                cache: Some(path),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let forward = path_position(&run, 50.).unwrap();
         run.on_path.as_mut().unwrap().flip = true;
         let reverse = path_position(

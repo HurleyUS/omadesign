@@ -201,10 +201,12 @@ pub fn sample_color(doc: &Document, at: Pt) -> Option<Rgba> {
     motion_scene::draw(
         &mut pm,
         doc,
-        view.transform(),
-        0.,
-        0,
-        &HashMap::new(),
+        motion_scene::DrawFrame {
+            transform: view.transform(),
+            time: 0.,
+            depth: 0,
+            poses: &HashMap::new(),
+        },
         &mut || true,
         &mut motion_scene::Budget::default(),
     )
@@ -266,10 +268,12 @@ pub fn render_view_posed(
     let scene_result = motion_scene::draw(
         &mut pm,
         doc,
-        t,
-        motion_t.unwrap_or(0.),
-        0,
-        &poses,
+        motion_scene::DrawFrame {
+            transform: t,
+            time: motion_t.unwrap_or(0.),
+            depth: 0,
+            poses: &poses,
+        },
         &mut || true,
         &mut motion_scene::Budget::default(),
     );
@@ -298,17 +302,19 @@ pub(crate) fn render_export_sized(
         return Err("ScenePixels: at most 16 million output pixels".into());
     }
     let mut pm = Pixmap::new(w, h).ok_or("could not allocate export pixmap")?;
-    draw_export_plates(&mut pm, doc, s as f32);
-    let t = Transform::from_scale(s as f32, s as f32);
+    draw_export_plates(&mut pm, doc, s);
+    let t = Transform::from_scale(s, s);
     groups::draw(&mut pm, doc, t, &Draft::none(), None, None)?;
     let spot_view = t;
     motion_scene::draw(
         &mut pm,
         doc,
-        t,
-        0.,
-        0,
-        &HashMap::new(),
+        motion_scene::DrawFrame {
+            transform: t,
+            time: 0.,
+            depth: 0,
+            poses: &HashMap::new(),
+        },
         &mut || true,
         &mut motion_scene::Budget::default(),
     )?;
@@ -348,10 +354,12 @@ pub fn render_export_preview(doc: &Document, max_edge: u32) -> Result<Pixmap, St
     motion_scene::draw(
         &mut pm,
         doc,
-        Transform::from_scale(s, s),
-        0.,
-        0,
-        &HashMap::new(),
+        motion_scene::DrawFrame {
+            transform: Transform::from_scale(s, s),
+            time: 0.,
+            depth: 0,
+            poses: &HashMap::new(),
+        },
         &mut || true,
         &mut motion_scene::Budget::default(),
     )?;
@@ -416,10 +424,12 @@ pub fn render_export_at_cancellable(
     motion_scene::draw(
         &mut pm,
         doc,
-        t,
-        time,
-        0,
-        &poses,
+        motion_scene::DrawFrame {
+            transform: t,
+            time,
+            depth: 0,
+            poses: &poses,
+        },
         keep,
         &mut motion_scene::Budget::default(),
     )?;
@@ -511,17 +521,23 @@ pub fn export_jpeg(doc: &Document, scale: u32, quality: u8) -> Result<Vec<u8>, S
     Ok(buf)
 }
 
-fn draw_layer(
-    pm: &mut Pixmap,
-    layer: &Layer,
-    t: Transform,
-    brush: Option<(&Pixmap, f32)>,
-    preview: Option<&Shape>,
+#[derive(Clone, Copy)]
+struct LayerRender<'a> {
+    brush: Option<(&'a Pixmap, f32)>,
+    preview: Option<&'a Shape>,
     motion_t: Option<f32>,
-    doc: &Document,
-    overrides: Option<&HashMap<u64, Pose>>,
-    sources: &std::collections::HashSet<crate::artwork_mask::MaskSource>,
-) {
+    doc: &'a Document,
+    overrides: Option<&'a HashMap<u64, Pose>>,
+    sources: &'a std::collections::HashSet<crate::artwork_mask::MaskSource>,
+}
+
+fn draw_layer(pm: &mut Pixmap, layer: &Layer, t: Transform, ctx: LayerRender<'_>) {
+    let LayerRender {
+        motion_t,
+        doc,
+        overrides,
+        ..
+    } = ctx;
     let mask_view = t;
     let raster_pose = layer
         .kind
@@ -556,17 +572,7 @@ fn draw_layer(
         || opacity < 1.0
         || layer.blend != crate::color::Blend::Normal
     {
-        let Some(region) = layer_region(
-            layer,
-            t,
-            brush,
-            preview,
-            motion_t,
-            doc,
-            overrides,
-            pm.width(),
-            pm.height(),
-        ) else {
+        let Some(region) = layer_region(layer, t, ctx, [pm.width(), pm.height()]) else {
             return;
         };
         let placement = Transform::from_translate(region.x() as f32, region.y() as f32);
@@ -578,14 +584,9 @@ fn draw_layer(
             &mut temp,
             layer,
             t,
-            brush,
-            preview,
             1.0,
             tiny_skia::BlendMode::SourceOver,
-            motion_t,
-            doc,
-            overrides,
-            sources,
+            ctx,
         );
         if let Some(mask) = &layer.mask {
             let _ = mask.with_pm(|mask_pm| {
@@ -662,19 +663,7 @@ fn draw_layer(
             );
         }
     } else {
-        draw_content(
-            pm,
-            layer,
-            t,
-            brush,
-            preview,
-            opacity,
-            layer.blend.to_skia(),
-            motion_t,
-            doc,
-            overrides,
-            sources,
-        );
+        draw_content(pm, layer, t, opacity, layer.blend.to_skia(), ctx);
     }
 }
 
@@ -684,14 +673,18 @@ fn draw_layer(
 fn layer_region(
     layer: &Layer,
     transform: Transform,
-    brush: Option<(&Pixmap, f32)>,
-    preview: Option<&Shape>,
-    motion: Option<f32>,
-    doc: &Document,
-    overrides: Option<&HashMap<u64, Pose>>,
-    width: u32,
-    height: u32,
+    ctx: LayerRender<'_>,
+    extent: [u32; 2],
 ) -> Option<tiny_skia::IntRect> {
+    let LayerRender {
+        brush,
+        preview,
+        motion_t: motion,
+        doc,
+        overrides,
+        ..
+    } = ctx;
+    let [width, height] = extent;
     let full = || tiny_skia::IntRect::from_xywh(0, 0, width, height);
     if layer.filters.active() {
         return full();
@@ -824,19 +817,37 @@ fn draw_content(
     pm: &mut Pixmap,
     layer: &Layer,
     t: Transform,
-    brush: Option<(&Pixmap, f32)>,
-    preview: Option<&Shape>,
     opacity: f32,
     blend: tiny_skia::BlendMode,
-    motion_t: Option<f32>,
-    doc: &Document,
-    overrides: Option<&HashMap<u64, Pose>>,
-    sources: &std::collections::HashSet<crate::artwork_mask::MaskSource>,
+    ctx: LayerRender<'_>,
 ) {
+    let LayerRender {
+        brush,
+        preview,
+        motion_t,
+        doc,
+        overrides,
+        sources,
+    } = ctx;
     match &layer.kind {
         LayerKind::Vector { shapes } => {
             frames::draw(
-                pm, shapes, t, opacity, blend, motion_t, doc, overrides, sources,
+                pm,
+                shapes,
+                frames::FrameStyle {
+                    transform: t,
+                    opacity,
+                    blend,
+                    mask: None,
+                    view: t,
+                    depth: 0,
+                },
+                frames::SceneContext {
+                    motion: motion_t,
+                    doc,
+                    overrides,
+                    sources,
+                },
             );
             if let Some(p) = preview
                 && p.visible
@@ -1342,12 +1353,14 @@ fn draw_shape_masked(
                 pm,
                 temp,
                 &shape.filters,
-                xf,
-                blend,
-                opacity * alpha,
-                shape.fill_opacity,
-                shape.blend_interior,
-                mask,
+                crate::filter::CompositeOpts {
+                    transform: xf,
+                    blend,
+                    opacity: opacity * alpha,
+                    fill_opacity: shape.fill_opacity,
+                    interior: shape.blend_interior,
+                    mask,
+                },
             );
         }
         return;
@@ -1492,17 +1505,28 @@ fn draw_svg_type_integer(
     true
 }
 
+#[derive(Clone, Copy)]
+struct ShapePaint<'a> {
+    transform: Transform,
+    opacity: f32,
+    blend: tiny_skia::BlendMode,
+    mask: Option<&'a tiny_skia::Mask>,
+}
+
 fn draw_svg_type(
     pm: &mut Pixmap,
     shape: &Shape,
     run: &crate::geom::TypeRun,
     layout: &crate::text::svg_type::Layout,
-    t: Transform,
-    opacity: f32,
-    blend: tiny_skia::BlendMode,
+    paint: ShapePaint<'_>,
     pose: Pose,
-    mask: Option<&tiny_skia::Mask>,
 ) {
+    let ShapePaint {
+        transform: t,
+        opacity,
+        blend,
+        mask,
+    } = paint;
     let center = shape.geom.bbox().center();
     let world = t.pre_concat(pose.to_skia(shape.world_bbox().center()));
     let xf = world.pre_concat(Transform::from_rotate_at(
@@ -1628,13 +1652,16 @@ fn draw_pattern_fill(
     pattern: &crate::svg_source::SvgPattern,
     path: &tiny_skia::Path,
     shape: &Shape,
-    xf: Transform,
-    opacity: f32,
-    blend: tiny_skia::BlendMode,
+    paint: ShapePaint<'_>,
     fill_reveal: f32,
-    mask: Option<&tiny_skia::Mask>,
     winding: bool,
 ) {
+    let ShapePaint {
+        transform: xf,
+        opacity,
+        blend,
+        mask,
+    } = paint;
     let center = shape.geom.bbox().center();
     let rotation = Transform::from_rotate_at(shape.rotation.to_degrees(), center.x, center.y);
     let Some(local_path) = path
@@ -1738,11 +1765,13 @@ fn draw_shape_inner(
                     pattern,
                     &glyph_path,
                     shape,
-                    xf,
-                    op,
-                    blend,
+                    ShapePaint {
+                        transform: xf,
+                        opacity: op,
+                        blend,
+                        mask,
+                    },
                     fill_reveal,
-                    mask,
                     true,
                 );
                 continue;
@@ -1823,11 +1852,13 @@ fn draw_shape_inner(
                 pattern,
                 &path,
                 shape,
-                xf,
-                op,
-                blend,
+                ShapePaint {
+                    transform: xf,
+                    opacity: op,
+                    blend,
+                    mask,
+                },
                 fill_reveal,
-                mask,
                 shape.geom.nonzero_winding(),
             );
         } else if fill_reveal < 1.0 {
@@ -1853,7 +1884,19 @@ fn draw_shape_inner(
         }
     }
     if let Some((run, layout)) = &rich {
-        draw_svg_type(pm, shape, run, layout, t, opacity, blend, pose, mask);
+        draw_svg_type(
+            pm,
+            shape,
+            run,
+            layout,
+            ShapePaint {
+                transform: t,
+                opacity,
+                blend,
+                mask,
+            },
+            pose,
+        );
     }
     if let Geom::Text(run) = &shape.geom {
         for (fill, path) in crate::text::inline_paths(run) {
@@ -2179,12 +2222,12 @@ mod tests {
         .unwrap();
         let cropped: Vec<_> = moved
             .data()
-            .chunks_exact(150 * 4)
+            .as_chunks::<{ 150 * 4 }>().0.iter()
             .skip(11)
             .take(64)
             .flat_map(|row| row[17 * 4..127 * 4].iter().copied())
             .collect();
-        assert!(initial.data().chunks_exact(4).any(|pixel| pixel[3] > 0));
+        assert!(initial.data().as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
         assert_eq!(initial.data(), cropped);
     }
 

@@ -650,11 +650,9 @@ impl Plan {
         use std::os::unix::fs::MetadataExt;
         if let (Ok(owned), Ok(current)) =
             (stage_owner.metadata(), std::fs::symlink_metadata(&stage))
-        {
-            if owned.dev() == current.dev() && owned.ino() == current.ino() {
+            && owned.dev() == current.dev() && owned.ino() == current.ino() {
                 let _ = std::fs::remove_dir_all(stage);
             }
-        }
         result
     }
 }

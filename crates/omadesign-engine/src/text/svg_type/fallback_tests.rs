@@ -146,7 +146,7 @@ fn subset(bytes: &[u8], allowed: &[char], variation: Option<(char, char, char)>)
     }
     let n = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let mut tables = Vec::new();
-    for record in bytes[12..12 + n * 16].chunks_exact(16) {
+    for record in bytes[12..12 + n * 16].as_chunks::<16>().0 {
         let tag: [u8; 4] = record[..4].try_into().unwrap();
         let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
         let len = u32::from_be_bytes(record[12..16].try_into().unwrap()) as usize;
@@ -183,7 +183,7 @@ fn subset(bytes: &[u8], allowed: &[char], variation: Option<(char, char, char)>)
         out[record + 8..record + 12].copy_from_slice(&(offset as u32).to_be_bytes());
         out[record + 12..record + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
         out.extend(data);
-        while out.len() % 4 != 0 {
+        while !out.len().is_multiple_of(4) {
             out.push(0);
         }
     }

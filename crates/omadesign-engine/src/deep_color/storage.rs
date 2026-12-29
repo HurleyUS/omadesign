@@ -63,6 +63,7 @@ impl<T: Copy> Builder<T> {
         self.values.extend_from_slice_now(values, &check)
     }
     pub fn len(&self) -> usize {self.values.len()}
+    pub fn is_empty(&self) -> bool {self.values.is_empty()}
     pub fn finish(self) -> Result<Arc<Allocation<T>>, String> {
         Ok(Arc::new(self.values))
     }

@@ -500,7 +500,7 @@ fn common_flat_u8_writer_entries_allow_rest_expressions_and_advanced_keys() {
             .as_ref()
             .unwrap()
             .samples
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .any(|rgba| rgba[3] == 1.)
     );
     assert_eq!(serde_json::to_value(&doc).unwrap(), before);

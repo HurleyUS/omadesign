@@ -33,12 +33,14 @@ pub(super) fn draw(
                 pm,
                 layer,
                 transform,
-                brush,
-                draft.preview,
-                motion,
-                doc,
-                overrides,
-                &sources,
+                LayerRender {
+                    brush,
+                    preview: draft.preview,
+                    motion_t: motion,
+                    doc,
+                    overrides,
+                    sources: &sources,
+                },
             );
         }
         return Ok(());
@@ -214,12 +216,14 @@ impl Context<'_, '_> {
                 pm,
                 layer,
                 self.transform,
-                brush,
-                self.draft.preview,
-                self.motion,
-                self.doc,
-                self.overrides,
-                &self.sources,
+                LayerRender {
+                    brush,
+                    preview: self.draft.preview,
+                    motion_t: self.motion,
+                    doc: self.doc,
+                    overrides: self.overrides,
+                    sources: &self.sources,
+                },
             );
             return Ok(());
         }
@@ -536,12 +540,12 @@ mod tests {
         .unwrap();
         let expected: Vec<_> = full
             .data()
-            .chunks_exact(64 * 4)
+            .as_chunks::<{ 64 * 4 }>().0.iter()
             .skip(12)
             .take(12)
             .flat_map(|row| row[12 * 4..28 * 4].iter().copied())
             .collect();
-        assert!(expected.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        assert!(expected.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
         assert_eq!(cropped.data(), expected);
     }
     #[test]

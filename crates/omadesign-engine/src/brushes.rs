@@ -154,7 +154,7 @@ impl Preset {
     pub fn new(name: String, tip: Tip, spacing: f32) -> Self {
         Self {
             name,
-            size: tip.width.max(tip.height).min(256).max(1) as f32,
+            size: tip.width.max(tip.height).clamp(1, 256) as f32,
             spacing: spacing.clamp(0.01, 100.0),
             hardness: 1.0,
             flow: 1.0,
@@ -449,9 +449,9 @@ pub fn tip_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Result<Tip, String> {
     {
         return Err("Brush image exceeds 16 megapixels or has invalid pixels".into());
     }
-    let transparent = rgba.chunks_exact(4).any(|p| p[3] < 255);
+    let transparent = rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
     let alpha = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|p| {
             if transparent {
                 p[3]

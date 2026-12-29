@@ -90,25 +90,25 @@ pub(super) fn reset_admission() {
     CACHE.with_borrow_mut(|cache| cache.admission.reset());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_clear() {
     CACHE.with_borrow_mut(|cache| *cache = Cache::default());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_key(source: &Pixmap, effects: &[Fx]) -> u64 {
     key(source, effects)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_frequency(k: u64) -> u8 {
     CACHE.with_borrow(|cache| cache.admission.frequency(k))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_render(source: &Pixmap, stack: &super::FilterStack) -> Arc<Vec<(Fx, Pixmap)>> {
     render(source, stack)

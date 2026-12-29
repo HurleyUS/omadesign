@@ -10,7 +10,7 @@ fn mask() -> QuickMask {
                 height: 1,
                 transform: [1., 0., 0., 1., 0., 0.],
                 samples: storage::collect(
-                    [-0., f32::from_bits(0x3e800001), 0.5, 0.75, 1.].into_iter(),
+                    [-0., f32::from_bits(0x3e800001), 0.5, 0.75, 1.],
                 )
                 .unwrap(),
             },
@@ -130,8 +130,10 @@ fn craft_quick_mask_options_empty_state_and_validation_do_not_change_selection_m
     assert_eq!(q.options.coverage(0.), 0.);
     assert_eq!(q.options.coverage(1.), 0.5);
     for value in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
-        let mut options = Options::default();
-        options.opacity = value;
+        let options = Options {
+            opacity: value,
+            ..Default::default()
+        };
         assert!(options.validate().is_err());
     }
     let mut doc = crate::channels::tests::fixture();
@@ -139,9 +141,9 @@ fn craft_quick_mask_options_empty_state_and_validation_do_not_change_selection_m
     doc.channels.push(q.channel.clone());
     assert!(q.validate(&doc.channels).unwrap_err().contains("distinct"));
     doc.channels.clear();
-    q.channel.plane.samples = storage::collect([0.; 5].into_iter()).unwrap();
+    q.channel.plane.samples = storage::collect([0.; 5]).unwrap();
     assert!(q.leaves_unselected());
-    q.channel.plane.samples = storage::collect([1.; 5].into_iter()).unwrap();
+    q.channel.plane.samples = storage::collect([1.; 5]).unwrap();
     assert!(!q.leaves_unselected());
     q.unselected = true;
     assert!(q.leaves_unselected());

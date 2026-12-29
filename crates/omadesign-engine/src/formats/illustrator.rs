@@ -263,11 +263,11 @@ fn hex_decode(data: &[u8]) -> Option<Vec<u8>> {
         .copied()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if digits.len() % 2 != 0 {
+    if !digits.len().is_multiple_of(2) {
         digits.push(b'0');
     }
     digits
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|p| u8::from_str_radix(std::str::from_utf8(p).ok()?, 16).ok())
         .collect()
 }

@@ -302,15 +302,18 @@ fn piece(
         ..Default::default()
     };
     let mut out = String::new();
+    let mut cursor = 0;
     write_nodes(
         &plain.svg_text.as_ref()?.root,
-        &plain,
-        &mut 0,
         0..count,
-        &mut out,
         false,
         false,
-        None,
+        &mut NodeWriteContext {
+            run: &plain,
+            cursor: &mut cursor,
+            out: &mut out,
+            metrics: None,
+        },
     );
     Some(out)
 }

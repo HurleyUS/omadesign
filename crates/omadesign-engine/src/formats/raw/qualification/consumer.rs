@@ -6,8 +6,8 @@ fn sample_hash(samples: &[f32]) -> String {
     let mut digest = Sha256::new();
     for chunk in samples.chunks(1024) {
         let mut bytes = [0u8; 4096];
-        for (sample, target) in chunk.iter().zip(bytes.chunks_exact_mut(4)) {
-            target.copy_from_slice(&sample.to_bits().to_le_bytes());
+        for (sample, target) in chunk.iter().zip(bytes.as_chunks_mut::<4>().0) {
+            *target = sample.to_bits().to_le_bytes();
         }
         digest.update(&bytes[..chunk.len() * 4]);
     }
@@ -71,7 +71,7 @@ fn native_roundtrip(
             }
         }
     }
-    if maximum > 0.0000003 || native.chunks_exact(4).any(|pixel| pixel[3] != 1.) {
+    if maximum > 0.0000003 || native.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 1.) {
         return Err(format!("native OETF/straight alpha error {maximum}"));
     }
     let expected = sample_hash(&native);
@@ -259,10 +259,10 @@ fn scheduled_x2d_available_workflow_keeps_required_identity_failure() {
         })
         .collect();
     assert_eq!(references.len(), case.references.len());
-    let storage = storage::CaseStorage::new(case, source, &references, &directory).unwrap();
+    let storage = storage::CaseStorage::new(case, source, &references, directory).unwrap();
     let started = Instant::now();
     let before = crate::resources::global().usage().0;
-    let native = match native_roundtrip(source, &directory, &storage) {
+    let native = match native_roundtrip(source, directory, &storage) {
         Ok(receipt) => receipt,
         Err(error) => {
             json!({"passed":false,"error":error,"resources":workflow::resource_sample("native_failure_released", started)})
@@ -271,7 +271,7 @@ fn scheduled_x2d_available_workflow_keeps_required_identity_failure() {
     storage.check_next(1024 * 1024).unwrap();
     write_json(&receipts.join("native.json"), &native).unwrap();
     let corpus = source.parent().unwrap();
-    let report = workflow::run(case, &bindings, corpus, &directory, "required");
+    let report = workflow::run(case, &bindings, corpus, directory, "required");
     let runner = std::env::current_exe().unwrap();
     let packet = json!({"schema_version":1,"case":case.id,"camera_qualified":false,"full_candidate":false,
         "runner":{"revision":std::env::var("OMA_RAW_REVISION").expect("exact revision"),"sha256":hash_file(&runner).unwrap(),"host_sha256":host_identity().unwrap(),"cargo_lock_sha256":hash_file(&crate::test_support::workspace_root().join("Cargo.lock")).unwrap()},

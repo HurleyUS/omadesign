@@ -31,12 +31,6 @@ impl Value {
     pub fn path(&self, keys: &[&str]) -> Option<&Value> {
         keys.iter().try_fold(self, |v, k| v.get(k))
     }
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        match self {
-            Value::Dict(items) => items.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
     /// Sets (or appends) a dictionary entry.
     pub fn set(&mut self, key: &str, v: Value) {
         if let Value::Dict(items) = self {
@@ -61,6 +55,7 @@ impl Value {
             _ => None,
         }
     }
+    #[cfg(test)]
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(b) => Some(*b),
@@ -228,25 +223,6 @@ pub fn write(v: &Value) -> Vec<u8> {
     let mut out = b"\n\n".to_vec();
     write_value(v, 0, &mut out);
     out.push(b'\n');
-    out
-}
-
-/// Serializes `/key value` pairs without an enclosing dictionary: the layout of the document's
-/// `Txt2` block (see [`crate::psd::build_txt2`]), which `parse_txt2` wraps in `<< >>` to parse.
-pub fn write_bare(items: &[(String, Value)]) -> Vec<u8> {
-    let mut out = b"\n\n".to_vec();
-    for (k, v) in items {
-        out.push(b'/');
-        out.extend_from_slice(k.as_bytes());
-        if is_container(v) {
-            out.push(b'\n');
-            indent(&mut out, 1);
-        } else {
-            out.push(b' ');
-        }
-        write_value(v, 1, &mut out);
-        out.push(b'\n');
-    }
     out
 }
 

@@ -47,8 +47,8 @@ fn supported(shape: &Shape, cancel: &dyn CancellationCheck) -> Result<(), String
     {
         return Err("Native source, frame and path text require a float paint renderer preserving their layout tree".into());
     }
-    if let Geom::Text(run) = &shape.geom {
-        if run.spans.iter().any(|span| {
+    if let Geom::Text(run) = &shape.geom
+        && (run.spans.iter().any(|span| {
             span.fill
                 .as_ref()
                 .is_some_and(|fill| !matches!(fill, Fill::None | Fill::Solid(_)))
@@ -57,10 +57,9 @@ fn supported(shape: &Shape, cancel: &dyn CancellationCheck) -> Result<(), String
                 fill.as_ref()
                     .is_some_and(|fill| !matches!(fill, Fill::None | Fill::Solid(_)))
             })
-        }) {
+        })) {
             return Err("Native non-solid type span paint requires a float paint renderer preserving whole-object coordinates".into());
         }
-    }
     if !shape.rotation.is_finite() || !shape.opacity.is_finite() || !shape.fill_opacity.is_finite()
     {
         return Err("Native vector appearance has nonfinite opacity or placement".into());
@@ -135,27 +134,22 @@ pub(super) fn render(
         .position(|l| l.id == layer.id)
         .ok_or("Missing native vector layer")?;
     let mut clips: [Option<coverage::Clip>; 64] = std::array::from_fn(|_| None);
-    draw_children(
+    let ctx = VectorContext {
         doc,
         layer_index,
-        shapes,
-        None,
-        pixels.as_mut_slice(),
-        &mut clips,
-        0,
-        0,
         w,
         h,
         scale,
         cancel,
-    )?;
+    };
+    draw_children(ctx, shapes, None, pixels.as_mut_slice(), &mut clips, 0, 0)?;
     for (i, (dst, &source)) in out.iter_mut().zip(pixels.iter()).enumerate() {
         if i % 4096 == 0 {
             cancel.check()?;
         }
         let point = Pt::new(
-            ((i % w as usize) as f32 + 0.5) / scale as f32,
-            ((i / w as usize) as f32 + 0.5) / scale as f32,
+            ((i % w as usize) as f32 + 0.5) / scale,
+            ((i / w as usize) as f32 + 0.5) / scale,
         );
         *dst = blend_pixel(
             *dst,
@@ -167,22 +161,27 @@ pub(super) fn render(
     cancel.check()
 }
 
+#[derive(Clone, Copy)]
+struct VectorContext<'a> {
+    doc: &'a Document,
+    layer_index: usize,
+    w: u32,
+    h: u32,
+    scale: f32,
+    cancel: &'a dyn CancellationCheck,
+}
+
 /// Traverse shared frame ownership in painter order without averaging geometric masks.
 /// Args: original document/shapes, parent ID, admitted layer, bounded clip stack, extent and cancellation.
 /// Returns after painting visible subtrees or a named depth/admission error.
 fn draw_children(
-    doc: &Document,
-    layer_index: usize,
+    ctx: VectorContext<'_>,
     shapes: &[Shape],
     parent: Option<u64>,
     pixels: &mut [[f32; 4]],
     clips: &mut [Option<coverage::Clip>; 64],
     clip_count: usize,
     depth: usize,
-    w: u32,
-    h: u32,
-    scale: f32,
-    cancel: &dyn CancellationCheck,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("Native frame traversal exceeds the supported hierarchy depth".into());
@@ -191,18 +190,8 @@ fn draw_children(
         .iter()
         .filter(|s| s.layout.parent == parent && s.visible && !s.guide && s.opacity > 0.)
     {
-        cancel.check()?;
-        paint_shape(
-            doc,
-            layer_index,
-            shape,
-            pixels,
-            &clips[..clip_count],
-            w,
-            h,
-            scale,
-            cancel,
-        )?;
+        ctx.cancel.check()?;
+        paint_shape(ctx, shape, pixels, &clips[..clip_count])?;
         if !shape.layout.frame {
             continue;
         }
@@ -216,25 +205,16 @@ fn draw_children(
             };
             clips[count] = Some(coverage::Clip {
                 path,
-                transform: crate::compositor::shape_parent_transform(doc, layer_index, shape.id),
+                transform: crate::compositor::shape_parent_transform(
+                    ctx.doc,
+                    ctx.layer_index,
+                    shape.id,
+                ),
                 nonzero: true,
             });
             count += 1;
         }
-        draw_children(
-            doc,
-            layer_index,
-            shapes,
-            Some(shape.id),
-            pixels,
-            clips,
-            count,
-            depth + 1,
-            w,
-            h,
-            scale,
-            cancel,
-        )?;
+        draw_children(ctx, shapes, Some(shape.id), pixels, clips, count, depth + 1)?;
         if count > clip_count {
             clips[clip_count] = None;
         }
@@ -245,16 +225,19 @@ fn draw_children(
 /// Paint one shape through jointly intersected frame paths and original bitmap samples.
 /// Args: shared placement, admitted layer, frame clip stack, extent and cancellation. Returns after one shape appearance composite.
 fn paint_shape(
-    doc: &Document,
-    layer_index: usize,
+    ctx: VectorContext<'_>,
     shape: &Shape,
     pixels: &mut [[f32; 4]],
     clips: &[Option<coverage::Clip>],
-    w: u32,
-    h: u32,
-    scale: f32,
-    cancel: &dyn CancellationCheck,
 ) -> Result<(), String> {
+    let VectorContext {
+        doc,
+        layer_index,
+        w,
+        h,
+        scale,
+        cancel,
+    } = ctx;
     cancel.check()?;
     if shape.style.fill.is_none()
         && !shape.style.stroke.as_ref().is_some_and(|s| s.width > 0.)
@@ -289,28 +272,28 @@ fn paint_shape(
         .iter()
         .map(|p| p.x)
         .fold(f32::INFINITY, f32::min)
-        .mul_add(scale as f32, 0.)
+        .mul_add(scale, 0.)
         .floor()
         .clamp(0., w as f32) as u32;
     let right = corners
         .iter()
         .map(|p| p.x)
         .fold(f32::NEG_INFINITY, f32::max)
-        .mul_add(scale as f32, 0.)
+        .mul_add(scale, 0.)
         .ceil()
         .clamp(0., w as f32) as u32;
     let top = corners
         .iter()
         .map(|p| p.y)
         .fold(f32::INFINITY, f32::min)
-        .mul_add(scale as f32, 0.)
+        .mul_add(scale, 0.)
         .floor()
         .clamp(0., h as f32) as u32;
     let bottom = corners
         .iter()
         .map(|p| p.y)
         .fold(f32::NEG_INFINITY, f32::max)
-        .mul_add(scale as f32, 0.)
+        .mul_add(scale, 0.)
         .ceil()
         .clamp(0., h as f32) as u32;
     if right <= left || bottom <= top {
@@ -322,7 +305,7 @@ fn paint_shape(
         cancel,
     )?;
     let view = Transform::from_translate(-(left as f32), -(top as f32))
-        .pre_scale(scale as f32, scale as f32);
+        .pre_scale(scale, scale);
     let transform = view.pre_concat(parent);
     let mask = shape
         .mask
@@ -345,8 +328,8 @@ fn paint_shape(
                         continue;
                     }
                     let mut point = tiny_skia::Point::from_xy(
-                        (left as f32 + x as f32 + 0.5) / scale as f32,
-                        (top as f32 + y as f32 + 0.5) / scale as f32,
+                        (left as f32 + x as f32 + 0.5) / scale,
+                        (top as f32 + y as f32 + 0.5) / scale,
                     );
                     inverse_parent.map_point(&mut point);
                     let source = paint.sample(Pt::new(point.x, point.y))?;
@@ -363,11 +346,12 @@ fn paint_shape(
                     path,
                     transform,
                     nonzero,
-                    clips,
-                    view,
-                    mask.as_ref(),
-                    width,
-                    height,
+                    coverage::ClipMask {
+                        clips,
+                        clip_view: view,
+                        mask: mask.as_ref(),
+                    },
+                    [width, height],
                     cancel,
                     consume,
                 )
@@ -393,7 +377,7 @@ fn paint_shape(
             &doc.color,
             cancel,
         )?
-        .with_shape(shape, scale as f32)?;
+        .with_shape(shape, scale)?;
         draw(&path, &paint, shape.geom.nonzero_winding(), transform)?;
     }
     if let Some(stroke) = &shape.style.stroke
@@ -404,7 +388,7 @@ fn paint_shape(
             let dash = tiny_skia::StrokeDash::new(vec![on, off], stroke.dash_offset)
                 .ok_or("Native stroke dash is invalid")?;
             dashed = path
-                .dash(&dash, scale as f32)
+                .dash(&dash, scale)
                 .ok_or("Native stroke dash geometry could not be prepared")?;
             &dashed
         } else {
@@ -418,7 +402,7 @@ fn paint_shape(
                     line_join: stroke.join.to_skia(),
                     ..Default::default()
                 },
-                scale as f32,
+                scale,
             )
             .ok_or("Native stroke outline could not be prepared")?;
         let paint = if let Some(gradient) = &stroke.gradient {
@@ -429,7 +413,7 @@ fn paint_shape(
                 &doc.color,
                 cancel,
             )?
-            .with_shape(shape, scale as f32)?
+            .with_shape(shape, scale)?
         } else {
             Paint::new(
                 &Fill::Solid(stroke.color),

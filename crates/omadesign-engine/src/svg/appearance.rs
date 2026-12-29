@@ -1,6 +1,14 @@
 use super::*;
 use crate::{color::Blend, filter::FilterStack};
 
+#[derive(Clone, Copy)]
+pub(super) struct WrapStyle {
+    pub(super) blend: Blend,
+    pub(super) opacity: f32,
+    pub(super) fill: f32,
+    pub(super) interior: bool,
+}
+
 /// Paint siblings, so effect mix-blend-mode resolves against the artwork beneath it.
 /// `<use>` preserves a single editable vector definition and avoids BackgroundImage.
 pub(super) fn wrap(
@@ -9,11 +17,14 @@ pub(super) fn wrap(
     content: &str,
     bounds: Bounds,
     stack: &FilterStack,
-    blend: Blend,
-    opacity: f32,
-    fill: f32,
-    interior: bool,
+    style: WrapStyle,
 ) -> String {
+    let WrapStyle {
+        blend,
+        opacity,
+        fill,
+        interior,
+    } = style;
     let r = bounds.inflate(crate::filter::svg_pad(stack).max(2.));
     let region = [r.min.x, r.min.y, r.width().max(1.), r.height().max(1.)];
     let pixel_stack = FilterStack {

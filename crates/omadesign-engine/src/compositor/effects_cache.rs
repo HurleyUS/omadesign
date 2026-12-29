@@ -96,25 +96,25 @@ pub(super) fn reset_admission() {
     CACHE.with_borrow_mut(|cache| cache.admission.reset());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_clear() {
     CACHE.with_borrow_mut(|cache| *cache = Cache::default());
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_bytes() -> usize {
     CACHE.with_borrow(|cache| cache.bytes)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_len() -> usize {
     CACHE.with_borrow(|cache| cache.entries.len())
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_first_frequency() -> u8 {
     CACHE.with_borrow(|cache| {
@@ -124,7 +124,7 @@ pub fn test_first_frequency() -> u8 {
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn test_render(
     shape: &Shape,
@@ -501,7 +501,7 @@ mod tests {
             }
             let draw = || {
                 let mut pixels = Pixmap::new(width, 73).unwrap();
-                for (i, rgba) in pixels.data_mut().chunks_exact_mut(4).enumerate() {
+                for (i, rgba) in pixels.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     rgba.copy_from_slice(&[(i % 135) as u8, (i % 90) as u8, (i % 170) as u8, 190]);
                 }
                 draw_shape_masked(

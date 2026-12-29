@@ -385,7 +385,7 @@ fn rgba_channels<'a>(
                 .ok_or("Photoshop ink dimensions overflow")?,
             &crate::deep_color::storage::check,
         )?;
-        for (i, p) in inks.as_mut_slice().chunks_exact_mut(5).enumerate() {
+        for (i, p) in inks.as_mut_slice().as_chunks_mut::<5>().0.iter_mut().enumerate() {
             for c in 0..4 {
                 p[c] = 1.
                     - channels[c]
@@ -415,7 +415,7 @@ fn rgba_channels<'a>(
         n.checked_mul(4).ok_or("Photoshop dimensions overflow")?,
         &crate::deep_color::storage::check,
     )?;
-    for (i, p) in samples.as_mut_slice().chunks_exact_mut(4).enumerate() {
+    for (i, p) in samples.as_mut_slice().as_chunks_mut::<4>().0.iter_mut().enumerate() {
         if let Some(r) = channels[0] {
             let r = sample_value(r, i, depth)?;
             let g = channels[1]
@@ -524,7 +524,7 @@ fn convert_mask(
         return Err("Photoshop mask size mismatch".into());
     }
     if w == 0 || h == 0 {
-        return Ok(Pixels::new(1, 1)?);
+        return Pixels::new(1, 1);
     }
     let mut data = crate::resources::global().allocate_now::<f32, _>(
         dimensions(w, h)?

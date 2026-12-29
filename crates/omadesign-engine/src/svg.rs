@@ -450,8 +450,8 @@ fn write_shape(
         ));
         return;
     }
-    if let Some(image) = &shape.layout.image {
-        if let Ok(pixels) = crate::layout_images::pixmap(image) {
+    if let Some(image) = &shape.layout.image
+        && let Ok(pixels) = crate::layout_images::pixmap(image) {
             let b = shape.geom.bbox();
             let placed = crate::layout_images::placement(
                 b,
@@ -508,7 +508,6 @@ fn write_shape(
             body.push_str("</g>");
             return;
         }
-    }
     let extra = format!(
         " inkscape:label=\"{}\" style=\"mix-blend-mode:{}\"{}{}",
         xml_escape(&shape.name),
@@ -1469,19 +1468,20 @@ fn artwork_mask_wrap(
     content
 }
 
-fn write_shape_tree(
-    doc: &Document,
+struct SvgTreeEmit<'a> {
+    doc: &'a Document,
     layer_index: usize,
-    shapes: &[Shape],
-    body: &mut String,
-    defs: &mut String,
-    grad_id: &mut usize,
-    css: &mut String,
-    motion: &crate::motion::Motion,
+    body: &'a mut String,
+    defs: &'a mut String,
+    grad_id: &'a mut usize,
+    css: &'a mut String,
+    motion: &'a crate::motion::Motion,
     animate: bool,
     text_as_paths: bool,
-    embedded: Option<&crate::text::svg_fonts::Embedded>,
-) {
+    embedded: Option<&'a crate::text::svg_fonts::Embedded>,
+}
+
+fn write_shape_tree(shapes: &[Shape], emit: &mut SvgTreeEmit<'_>) {
     let frames: std::collections::HashSet<_> = shapes
         .iter()
         .filter(|s| s.layout.frame)
@@ -1496,18 +1496,9 @@ fn write_shape_tree(
             .push(shape);
     }
     fn visit(
-        doc: &Document,
-        layer_index: usize,
         parent: Option<u64>,
         children: &std::collections::HashMap<Option<u64>, Vec<&Shape>>,
-        body: &mut String,
-        defs: &mut String,
-        grad_id: &mut usize,
-        css: &mut String,
-        motion: &crate::motion::Motion,
-        animate: bool,
-        text_as_paths: bool,
-        embedded: Option<&crate::text::svg_fonts::Embedded>,
+        emit: &mut SvgTreeEmit<'_>,
         depth: usize,
     ) {
         if depth >= 64 {
@@ -1532,7 +1523,7 @@ fn write_shape_tree(
             } else {
                 original
             };
-            let appearance_start = body.len();
+            let appearance_start = emit.body.len();
             let mut extra = String::new();
             if shape.filters.active() {
                 let fid = format!("oma-fx-s{}", shape.id);
@@ -1544,22 +1535,24 @@ fn write_shape_tree(
                     &shape.filters,
                     [r.min.x, r.min.y, r.width().max(1.0), r.height().max(1.0)],
                 ) {
-                    defs.push_str(&filter);
+                    emit.defs.push_str(&filter);
                     extra.push_str(&format!(" filter=\"url(#{fid})\""));
                 }
             }
             if shape.layout.frame {
-                let animated = animate
+                let animated = emit
+                    .animate
                     .then(|| {
-                        motion.css_keyframes(shape.id, &format!("oma-{}", shape.id), shape.opacity)
+                        emit.motion
+                            .css_keyframes(shape.id, &format!("oma-{}", shape.id), shape.opacity)
                     })
                     .flatten();
                 if let Some(keyframes) = &animated {
-                    css.push_str(keyframes);
+                    emit.css.push_str(keyframes);
                     let center = shape.world_bbox().center();
-                    body.push_str(&format!("<g class=\"oma-a\" style=\"animation-name:oma-{},oma-{}-opacity;transform-origin:{:.4}px {:.4}px\">\n",shape.id,shape.id,center.x,center.y));
+                    emit.body.push_str(&format!("<g class=\"oma-a\" style=\"animation-name:oma-{},oma-{}-opacity;transform-origin:{:.4}px {:.4}px\">\n",shape.id,shape.id,center.x,center.y));
                 }
-                body.push_str(&format!(
+                emit.body.push_str(&format!(
                     "<g id=\"oma-frame-{}\" style=\"mix-blend-mode:{};isolation:isolate\" opacity=\"{:.3}\"{}{}{extra}>\n",
                     shape.id,
                     shape.blend.css(),
@@ -1580,120 +1573,121 @@ fn write_shape_tree(
                 background.opacity = 1.0;
                 background.blend = crate::color::Blend::Normal;
                 background.mask = None;
-                let object_mask = object_mask_definition(defs, shape);
+                let object_mask = object_mask_definition(emit.defs, shape);
                 if let Some(id) = &object_mask {
-                    body.push_str(&format!("<g mask=\"url(#{id})\">"));
+                    emit.body.push_str(&format!("<g mask=\"url(#{id})\">"));
                 }
-                let defs_at = defs.len();
-                write_shape(body, defs, grad_id, &background, "", false, embedded);
-                if animate {
-                    let times = motion.sample_times(shape.id);
+                let defs_at = emit.defs.len();
+                write_shape(
+                    emit.body,
+                    emit.defs,
+                    emit.grad_id,
+                    &background,
+                    "",
+                    false,
+                    emit.embedded,
+                );
+                if emit.animate {
+                    let times = emit.motion.sample_times(shape.id);
                     let stroke_has_gradient = shape
                         .style
                         .stroke
                         .as_ref()
                         .is_some_and(|s| s.width > 0. && s.gradient.is_some());
-                    let fill_id = *grad_id - usize::from(stroke_has_gradient);
-                    let spin = gradient_motion(motion, shape, &times, SpinTarget::Fill);
-                    insert_gradient_motion(defs, defs_at, &spin, fill_id);
-                    let spin = gradient_motion(motion, shape, &times, SpinTarget::Stroke);
-                    insert_gradient_motion(defs, defs_at, &spin, *grad_id);
+                    let fill_id = *emit.grad_id - usize::from(stroke_has_gradient);
+                    let spin = gradient_motion(emit.motion, shape, &times, SpinTarget::Fill);
+                    insert_gradient_motion(emit.defs, defs_at, &spin, fill_id);
+                    let spin = gradient_motion(emit.motion, shape, &times, SpinTarget::Stroke);
+                    insert_gradient_motion(emit.defs, defs_at, &spin, *emit.grad_id);
                 }
                 if shape.layout.clip {
                     let clip_id = format!("oma-frame-clip-{}", shape.id);
-                    defs.push_str(&format!("<clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\"><path d=\"{}\"/></clipPath>\n",path_data(&background)));
-                    body.push_str(&format!("<g clip-path=\"url(#{clip_id})\">\n"));
+                    emit.defs.push_str(&format!("<clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\"><path d=\"{}\"/></clipPath>\n",path_data(&background)));
+                    emit.body.push_str(&format!("<g clip-path=\"url(#{clip_id})\">\n"));
                 }
-                visit(
-                    doc,
-                    layer_index,
-                    Some(shape.id),
-                    children,
-                    body,
-                    defs,
-                    grad_id,
-                    css,
-                    motion,
-                    animate,
-                    text_as_paths,
-                    embedded,
-                    depth + 1,
-                );
+                visit(Some(shape.id), children, emit, depth + 1);
                 if shape.layout.clip {
-                    body.push_str("</g>\n");
+                    emit.body.push_str("</g>\n");
                 }
                 if object_mask.is_some() {
-                    body.push_str("</g>\n");
+                    emit.body.push_str("</g>\n");
                 }
-                body.push_str("</g>\n");
+                emit.body.push_str("</g>\n");
                 if animated.is_some() {
-                    body.push_str("</g>\n");
+                    emit.body.push_str("</g>\n");
                 }
-            } else if let Some(keyframes) = animate
+            } else if let Some(keyframes) = emit
+                .animate
                 .then(|| {
-                    motion.css_keyframes(shape.id, &format!("oma-{}", shape.id), shape.opacity)
+                    emit.motion
+                        .css_keyframes(shape.id, &format!("oma-{}", shape.id), shape.opacity)
                 })
                 .flatten()
             {
-                css.push_str(&keyframes);
-                body.push_str(&format!("<g{extra}>\n"));
-                write_animated_shape(body, defs, grad_id, shape, motion);
-                body.push_str("</g>\n");
+                emit.css.push_str(&keyframes);
+                emit.body.push_str(&format!("<g{extra}>\n"));
+                write_animated_shape(emit.body, emit.defs, emit.grad_id, shape, emit.motion);
+                emit.body.push_str("</g>\n");
             } else {
                 extra.push_str(&xf_attr(shape));
-                write_shape(body, defs, grad_id, shape, &extra, text_as_paths, embedded);
+                write_shape(
+                    emit.body,
+                    emit.defs,
+                    emit.grad_id,
+                    shape,
+                    &extra,
+                    emit.text_as_paths,
+                    emit.embedded,
+                );
             }
             if independent {
-                let content = body.split_off(appearance_start);
-                body.push_str(&appearance::wrap(
-                    defs,
+                let content = emit.body.split_off(appearance_start);
+                emit.body.push_str(&appearance::wrap(
+                    emit.defs,
                     &format!("oma-fx-s{}", original.id),
                     &content,
                     original.world_bbox(),
                     &original.filters,
-                    original.blend,
-                    original.opacity,
-                    original.fill_opacity,
-                    original.blend_interior,
+                    appearance::WrapStyle {
+                        blend: original.blend,
+                        opacity: original.opacity,
+                        fill: original.fill_opacity,
+                        interior: original.blend_interior,
+                    },
                 ));
             }
             if !original.artwork_masks.is_empty() {
-                let content = body.split_off(appearance_start);
-                body.push_str(&artwork_mask_wrap(
-                    defs,
-                    doc,
+                let content = emit.body.split_off(appearance_start);
+                emit.body.push_str(&artwork_mask_wrap(
+                    emit.defs,
+                    emit.doc,
                     &original.artwork_masks,
                     content,
                     &format!("s{}", original.id),
-                    crate::compositor::shape_parent_transform(doc, layer_index, original.id),
+                    crate::compositor::shape_parent_transform(
+                        emit.doc,
+                        emit.layer_index,
+                        original.id,
+                    ),
                 ));
             }
-            if doc
+            if emit
+                .doc
                 .mask_sources()
                 .iter()
                 .any(|source| source.shape == Some(original.id))
             {
-                let content = body.split_off(appearance_start);
-                let t = crate::compositor::shape_parent_transform(doc, layer_index, original.id);
-                defs.push_str(&format!("<g id=\"oma-source-shape-{}\" transform=\"matrix({} {} {} {} {} {})\">{content}</g>",original.id,t.sx,t.ky,t.kx,t.sy,t.tx,t.ty));
+                let content = emit.body.split_off(appearance_start);
+                let t = crate::compositor::shape_parent_transform(
+                    emit.doc,
+                    emit.layer_index,
+                    original.id,
+                );
+                emit.defs.push_str(&format!("<g id=\"oma-source-shape-{}\" transform=\"matrix({} {} {} {} {} {})\">{content}</g>",original.id,t.sx,t.ky,t.kx,t.sy,t.tx,t.ty));
             }
         }
     }
-    visit(
-        doc,
-        layer_index,
-        None,
-        &children,
-        body,
-        defs,
-        grad_id,
-        css,
-        motion,
-        animate,
-        text_as_paths,
-        embedded,
-        0,
-    );
+    visit(None, &children, emit, 0);
 }
 
 /// Export current pose overrides for source filter evaluation.
@@ -1863,17 +1857,19 @@ fn export_inner_report(
         match &layer.kind {
             LayerKind::Vector { shapes } => {
                 write_shape_tree(
-                    doc,
-                    doc.layers.iter().position(|l| l.id == layer.id).unwrap(),
                     shapes,
-                    &mut layer_body,
-                    &mut defs,
-                    &mut grad_id,
-                    &mut css,
-                    motion,
-                    animate,
-                    text_as_paths,
-                    embedded.as_ref(),
+                    &mut SvgTreeEmit {
+                        doc,
+                        layer_index: doc.layers.iter().position(|l| l.id == layer.id).unwrap(),
+                        body: &mut layer_body,
+                        defs: &mut defs,
+                        grad_id: &mut grad_id,
+                        css: &mut css,
+                        motion,
+                        animate,
+                        text_as_paths,
+                        embedded: embedded.as_ref(),
+                    },
                 );
             }
             LayerKind::Raster { pixels, .. } => {
@@ -1931,10 +1927,12 @@ fn export_inner_report(
                 &layer_body,
                 bounds,
                 &layer.filters,
-                layer.blend,
-                opacity,
-                layer.fill_opacity,
-                layer.blend_interior,
+                appearance::WrapStyle {
+                    blend: layer.blend,
+                    opacity,
+                    fill: layer.fill_opacity,
+                    interior: layer.blend_interior,
+                },
             );
             layer_outputs.insert(
                 layer.id,
@@ -1990,14 +1988,13 @@ fn export_inner_report(
         if sources.contains(&crate::artwork_mask::MaskSource {
             layer: layer.id,
             shape: None,
-        }) {
-            if let Some(output) = layer_outputs.get(&layer.id) {
+        })
+            && let Some(output) = layer_outputs.get(&layer.id) {
                 defs.push_str(&format!(
                     "<g id=\"oma-source-layer-{}\">{output}</g>",
                     layer.id
                 ));
             }
-        }
     }
     for layer in doc.layers.iter().filter(|layer| {
         layer.parent.is_none()

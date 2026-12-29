@@ -69,8 +69,8 @@ fn check(mut d: Document, name: &str) -> (Document, String) {
     let mut occupied = false;
     for (i, (a, b)) in expected
         .data()
-        .chunks_exact(4)
-        .zip(actual.data().chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(actual.data().as_chunks::<4>().0)
         .enumerate()
     {
         if a[3] != 0 || b[3] != 0 {
@@ -380,7 +380,8 @@ fn craft_svg_text_layout_feature_settings_parse_inherit_reset_and_survive_text_w
     let mut options = crate::text::svg_type::options();
     crate::text::webfonts::load(&xml, &mut options).unwrap();
     let tree = usvg::Tree::from_str(&source, &options).unwrap();
-    fn settings(group: &usvg::Group, out: &mut Vec<(String, Vec<([u8; 4], u32)>)>) {
+    type SpanFeatures = (String, Vec<([u8; 4], u32)>);
+    fn settings(group: &usvg::Group, out: &mut Vec<SpanFeatures>) {
         for n in group.children() {
             match n {
                 usvg::Node::Group(g) => settings(g, out),

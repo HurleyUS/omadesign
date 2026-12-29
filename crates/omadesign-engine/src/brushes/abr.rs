@@ -34,7 +34,7 @@ impl<'a> Reader<'a> {
         }
         let units = self
             .take(count * 2)?
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|b| u16::from_be_bytes([b[0], b[1]]))
             .collect::<Vec<_>>();
         Ok(String::from_utf16_lossy(&units)
@@ -201,7 +201,7 @@ fn sample(r: &mut Reader<'_>) -> Result<Tip, String> {
         _ => return Err("Unsupported ABR sample compression".into()),
     };
     let alpha = if depth == 16 {
-        data.chunks_exact(2)
+        data.as_chunks::<2>().0.iter()
             .map(|v| ((u16::from_be_bytes([v[0], v[1]]) as u32 + 128) / 257) as u8)
             .collect()
     } else {
@@ -238,27 +238,6 @@ fn unpack_row(bytes: &[u8], expected: usize, output: &mut Vec<u8>) -> Result<(),
         return Err("Truncated ABR RLE row".into());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn packbits_rows_reject_overflow_truncation_and_accept_noops() {
-        let mut out = vec![];
-        unpack_row(&[1, 20, 40, 254, 90, 128], 5, &mut out).unwrap();
-        assert_eq!(out, [20, 40, 90, 90, 90]);
-        assert!(unpack_row(&[252, 255], 4, &mut vec![]).is_err());
-        assert!(unpack_row(&[1, 10], 2, &mut vec![]).is_err());
-        assert!(unpack_row(&[0, 10], 2, &mut vec![]).is_err());
-    }
-    #[test]
-    fn rejects_malformed_headers_without_panicking() {
-        for len in 0..400 {
-            let bytes = vec![255; len];
-            assert!(decode(&bytes, "broken").is_err());
-        }
-    }
 }
 
 fn apply_descriptors(
@@ -354,4 +333,25 @@ fn apply_descriptors(
         limit(pack)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn packbits_rows_reject_overflow_truncation_and_accept_noops() {
+        let mut out = vec![];
+        unpack_row(&[1, 20, 40, 254, 90, 128], 5, &mut out).unwrap();
+        assert_eq!(out, [20, 40, 90, 90, 90]);
+        assert!(unpack_row(&[252, 255], 4, &mut vec![]).is_err());
+        assert!(unpack_row(&[1, 10], 2, &mut vec![]).is_err());
+        assert!(unpack_row(&[0, 10], 2, &mut vec![]).is_err());
+    }
+    #[test]
+    fn rejects_malformed_headers_without_panicking() {
+        for len in 0..400 {
+            let bytes = vec![255; len];
+            assert!(decode(&bytes, "broken").is_err());
+        }
+    }
 }

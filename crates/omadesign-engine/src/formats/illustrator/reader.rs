@@ -185,11 +185,10 @@ pub(super) fn read(
                 }
             }
             Tok::Data(data) => {
-                if let Some((_, operands)) = reader.raster.as_mut() {
-                    if operands.is_empty() {
+                if let Some((_, operands)) = reader.raster.as_mut()
+                    && operands.is_empty() {
                         *operands = std::mem::take(&mut reader.values);
                     }
-                }
                 reader.image(data).map_err(super::picture_error)?;
             }
         }
@@ -242,9 +241,9 @@ fn object_name(id: &str) -> String {
     let mut rest = id;
     let mut result = String::with_capacity(id.len());
     while let Some(ch) = rest.chars().next() {
-        if let Some(body) = rest.strip_prefix("_x") {
-            if let Some(end) = body.find('_').filter(|n| *n > 0 && *n <= 6) {
-                if let Some(ch) = u32::from_str_radix(&body[..end], 16)
+        if let Some(body) = rest.strip_prefix("_x")
+            && let Some(end) = body.find('_').filter(|n| *n > 0 && *n <= 6)
+                && let Some(ch) = u32::from_str_radix(&body[..end], 16)
                     .ok()
                     .and_then(char::from_u32)
                 {
@@ -252,8 +251,6 @@ fn object_name(id: &str) -> String {
                     rest = &body[end + 1..];
                     continue;
                 }
-            }
-        }
         result.push(if ch == '_' { ' ' } else { ch });
         rest = &rest[ch.len_utf8()..];
     }
@@ -774,12 +771,11 @@ impl Reader<'_> {
                 }
             }
             "Xm" => {
-                if n.len() >= 6 {
-                    if let Some(place) = self.gradient_place.as_mut() {
+                if n.len() >= 6
+                    && let Some(place) = self.gradient_place.as_mut() {
                         place.from = Pt::new(n[4], n[5]);
                         place.to = place.from + Pt::new(n[0], n[1]);
                     }
-                }
             }
             "BB" => self.gradient_place = None,
             "To" => {
@@ -790,11 +786,10 @@ impl Reader<'_> {
                 });
             }
             "Tp" => {
-                if let Some(text) = self.text.as_mut() {
-                    if n.len() >= 6 {
+                if let Some(text) = self.text.as_mut()
+                    && n.len() >= 6 {
                         text.origin = Pt::new(n[n.len() - 2], n[n.len() - 1]);
                     }
-                }
             }
             "Tf" => {
                 if let Some(text) = self.text.as_mut() {
@@ -1132,13 +1127,12 @@ impl Reader<'_> {
             } else {
                 base.join(candidate)
             };
-            if let Ok(canonical) = candidate.canonicalize() {
-                if canonical.starts_with(&base) {
-                    if let Ok(metadata) = std::fs::metadata(&canonical) {
-                        if metadata.len()
+            if let Ok(canonical) = candidate.canonicalize()
+                && canonical.starts_with(&base)
+                    && let Ok(metadata) = std::fs::metadata(&canonical)
+                        && metadata.len()
                             <= (256usize << 20).saturating_sub(self.source_bytes) as u64
-                        {
-                            if let Ok(bytes) = std::fs::read(&canonical) {
+                            && let Ok(bytes) = std::fs::read(&canonical) {
                                 let source = crate::source_attachment::SourceAttachment::new(
                                     canonical
                                         .file_name()
@@ -1159,10 +1153,6 @@ impl Reader<'_> {
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
         }
         if let Some(pixels) = place.preview {
             let [a, b, c, d, tx, ty] = place.matrix;
@@ -1370,11 +1360,10 @@ impl Reader<'_> {
                     }
                 }
             }
-            if let Some(matrix) = self.raster_placements.get(&layer.id) {
-                if place_pixels(layer, *matrix, first).map_err(super::picture_error)? {
+            if let Some(matrix) = self.raster_placements.get(&layer.id)
+                && place_pixels(layer, *matrix, first).map_err(super::picture_error)? {
                     self.notes.insert("Sheared Illustrator pictures are resampled into placed raster layers; retained linked source bytes remain unchanged.".into());
                 }
-            }
         }
         let mut doc = Document::new(name, 1., 1., 72.);
         doc.layers = self.layers;
@@ -1516,13 +1505,7 @@ fn preview(data: &[u8]) -> Result<Option<crate::document::Pixels>, String> {
         for x in 0..w {
             let p = &rest[y * row + x * 4..y * row + x * 4 + 4];
             let a = p[0] as u32;
-            let unpremul = |v| {
-                if a == 0 {
-                    0
-                } else {
-                    (v as u32 * 255 / a).min(255) as u8
-                }
-            };
+            let unpremul = |v| (v as u32 * 255).checked_div(a).unwrap_or(0).min(255) as u8;
             let i = (y * w + x) * 4;
             rgba[i..i + 4].copy_from_slice(&[unpremul(p[1]), unpremul(p[2]), unpremul(p[3]), p[0]]);
         }
@@ -1605,4 +1588,26 @@ fn place_pixels(layer: &mut Layer, matrix: [f32; 6], board: [f32; 4]) -> Result<
     *rotation = 0.;
     *shear = 0.;
     Ok(true)
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_unpremultiply_handles_zero_alpha_and_saturation() {
+        let mut raw = b"3 1 12 32 0 ".to_vec();
+        // ARGB pixels: zero-alpha, half-alpha with over-range green, and full-alpha.
+        raw.extend_from_slice(&[
+            0, 123, 45, 67, // a=0 -> [0, 0, 0, 0]
+            128, 64, 200, 128, // r=127, g=255 (clamped), b=255, a=128
+            255, 10, 20, 30, // [10, 20, 30, 255]
+        ]);
+        let pixels = preview(&raw).unwrap().expect("valid 3x1 preview");
+        assert_eq!((pixels.w, pixels.h), (3, 1));
+        assert_eq!(
+            pixels.data.as_slice(),
+            &[0, 0, 0, 0, 127, 255, 255, 128, 10, 20, 30, 255]
+        );
+    }
 }

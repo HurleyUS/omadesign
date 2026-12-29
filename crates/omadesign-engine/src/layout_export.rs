@@ -485,13 +485,12 @@ impl<'a> Html<'a> {
     ) -> Result<(), String> {
         let original = *self.shapes.get(&id).ok_or("Missing frame child")?;
         let canonical = if matches!(original.geom, Geom::Text(_))
-            && original.layout.text_size.is_some()
+            && let Some(px) = original.layout.text_size
         {
             let mut canonical = original.clone();
             let Geom::Text(run) = &mut canonical.geom else {
                 unreachable!()
             };
-            let px = original.layout.text_size.unwrap();
             let ratio = px / run.px.max(1.0);
             if run.leading > 0.0 {
                 run.leading *= ratio;
@@ -536,8 +535,8 @@ impl<'a> Html<'a> {
         });
         axis_css(shape, parent, true, &mut css);
         axis_css(shape, parent, false, &mut css);
-        if let Geom::Text(run) = &shape.geom {
-            if run.wrap_width.is_none() {
+        if let Geom::Text(run) = &shape.geom
+            && run.wrap_width.is_none() {
                 let size = text_box(shape);
                 if shape.layout.width == Sizing::Hug
                     || (shape.layout.text_size.is_some() && shape.layout.width != Sizing::Fill)
@@ -557,9 +556,8 @@ impl<'a> Html<'a> {
                     b.height()
                 );
             }
-        }
-        if let Some(parent) = parent.filter(|_| !shape.layout.absolute) {
-            if let Some(stack) = parent
+        if let Some(parent) = parent.filter(|_| !shape.layout.absolute)
+            && let Some(stack) = parent
                 .layout
                 .stack
                 .as_ref()
@@ -587,7 +585,6 @@ impl<'a> Html<'a> {
                     );
                 }
             }
-        }
         let _ = write!(css, "opacity:{:.4};", shape.opacity.clamp(0., 1.));
         let _ = write!(css, "mix-blend-mode:{};", shape.blend.css());
         if shape.rotation.abs() > 1e-5 {
@@ -792,11 +789,9 @@ impl<'a> Html<'a> {
                     .get_mut("action")
                     .and_then(|a| a.get_mut(kind))
                     .and_then(|a| a.get_mut(key))
-                {
-                    if let Some(id) = value.as_u64() {
+                    && let Some(id) = value.as_u64() {
                         *value = serde_json::Value::String(id.to_string());
                     }
-                }
             }
         }
         let action_data = escape(&actions.to_string());

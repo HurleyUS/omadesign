@@ -254,6 +254,8 @@ fn validate_parameters(
     Ok(result)
 }
 
+// Stable cross-crate public API called directly by root `src/ui/plugins.rs`.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     plugin: &Plugin,
     action_id: &str,

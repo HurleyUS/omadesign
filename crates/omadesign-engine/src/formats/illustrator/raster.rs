@@ -64,7 +64,7 @@ pub(super) fn resample_native(
         let black = ink_view(pixels, inks, true)?;
         let mut output = resources::global()
             .allocate_now::<f32, _>(storage::count(w, h, 5)?, &storage::check)?;
-        for (i, dst) in output.as_mut_slice().chunks_exact_mut(5).enumerate() {
+        for (i, dst) in output.as_mut_slice().as_chunks_mut::<5>().0.iter_mut().enumerate() {
             let point = source_point(i, w, inverse);
             let c = deep_color::sample_at(&cmy, point.x, point.y);
             let k = deep_color::sample_at(&black, point.x, point.y);
@@ -82,7 +82,7 @@ pub(super) fn resample_native(
     } else {
         let mut output = resources::global()
             .allocate_now::<f32, _>(storage::count(w, h, 4)?, &storage::check)?;
-        for (i, dst) in output.as_mut_slice().chunks_exact_mut(4).enumerate() {
+        for (i, dst) in output.as_mut_slice().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let point = source_point(i, w, inverse);
             dst.copy_from_slice(&deep_color::sample_at(pixels, point.x, point.y));
         }
@@ -119,7 +119,7 @@ fn source_point(i: usize, w: u32, inverse: tiny_skia::Transform) -> tiny_skia::P
 /// Pack ink channels for the existing RGBA sampler without a color conversion.
 /// Args: source pixels, authoritative CMYKA and black-plane selector. Returns an admitted temporary pixel view.
 fn ink_view(pixels: &Pixels, inks: &Allocation<f32>, black: bool) -> Result<Pixels, String> {
-    let samples = storage::collect(inks.chunks_exact(5).flat_map(|p| {
+    let samples = storage::collect(inks.as_chunks::<5>().0.iter().flat_map(|p| {
         if black {
             [p[3], 0., 0., p[4]]
         } else {
@@ -208,7 +208,7 @@ mod tests {
             assert_eq!(after.depth, before.depth);
             assert_eq!(after.intent, before.intent);
             assert!(Arc::ptr_eq(&after.icc_profile, &before.icc_profile));
-            for (i, p) in after.samples.chunks_exact(4).enumerate() {
+            for (i, p) in after.samples.as_chunks::<4>().0.iter().enumerate() {
                 if [2, 3].contains(&i) {
                     assert_eq!(p[3], 0.);
                     if after.cmyk.is_none() {

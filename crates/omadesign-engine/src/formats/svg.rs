@@ -2,7 +2,7 @@
 use crate::artwork_mask::{ArtworkMask, MaskMode, MaskSource};
 use crate::color::{Blend, Rgba};
 use crate::document::{Cap, Document, Fill, Join, Layer, Pixels, Shape, Stroke, Style};
-use crate::geom::{Anchor, Geom, PathContour, Pt, TypeRun};
+use crate::geom::{Geom, Pt, TypeRun};
 use std::collections::HashMap;
 use tiny_skia::Transform;
 
@@ -1007,9 +1007,9 @@ impl Reader<'_> {
             .flat_map(|c| c.spans())
             .next()
             .map_or(16., |s| s.font_size().get());
-        if let crate::text::svg_type::TextNode::Element { attributes, .. } = &mut svg.root {
-            if !attributes.contains_key("font-family") {
-                if let Some(span) = text.chunks().iter().flat_map(|c| c.spans()).next() {
+        if let crate::text::svg_type::TextNode::Element { attributes, .. } = &mut svg.root
+            && !attributes.contains_key("font-family")
+                && let Some(span) = text.chunks().iter().flat_map(|c| c.spans()).next() {
                     attributes.insert(
                         "font-family".into(),
                         span.font()
@@ -1020,8 +1020,6 @@ impl Reader<'_> {
                             .join(", "),
                     );
                 }
-            }
-        }
         svg.base_font = font.clone();
         svg.base_px = px;
         for chunk in text.chunks() {
@@ -1600,6 +1598,102 @@ fn closed_fill(mut geom: Geom) -> Geom {
 
 #[doc(hidden)]
 pub use crate::geom::path_geom;
+
+/// Resolve a source element's filter URLs using the same static cascade as import.
+/// Args: element and parsed stylesheet. Returns source IDs in filter-list order.
+fn filter_ids(node: roxmltree::Node<'_, '_>, sheet: &simplecss::StyleSheet<'_>) -> Vec<String> {
+    let mut value = node.attribute("filter").map(|v| (v.to_string(), false));
+    for declaration in sheet
+        .rules
+        .iter()
+        .filter(|r| r.selector.matches(&CssElement(node)))
+        .flat_map(|r| &r.declarations)
+        .chain(
+            simplecss::DeclarationTokenizer::from(node.attribute("style").unwrap_or_default())
+                .collect::<Vec<_>>()
+                .iter(),
+        )
+    {
+        if declaration.name == "filter"
+            && !value
+                .as_ref()
+                .is_some_and(|(_, old)| *old && !declaration.important)
+        {
+            value = Some((declaration.value.to_string(), declaration.important));
+        }
+    }
+    let Some((value, _)) = value else {
+        return Vec::new();
+    };
+    value
+        .split("url(")
+        .skip(1)
+        .filter_map(|v| {
+            v.split(')')
+                .next()?
+                .trim()
+                .trim_matches(['\'', '"'])
+                .strip_prefix('#')
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// Preserve source filter units and inline their stylesheet properties.
+/// Args: original SVG XML and its stylesheet. Returns inert vector definitions.
+fn raw_definitions(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'_>) -> String {
+    let mut source = String::new();
+    for node in xml
+        .descendants()
+        .filter(|n| n.parent_element().is_some_and(|p| p.has_tag_name("defs")))
+    {
+        let mut resource = crate::svg_source::xml_node(node);
+        let mut edits = Vec::new();
+        let wrapper = format!("<svg>{resource}</svg>");
+        if let Ok(parsed) = roxmltree::Document::parse(&wrapper) {
+            for (original, target) in node
+                .descendants()
+                .filter(|n| n.is_element())
+                .zip(parsed.descendants().filter(|n| n.is_element()).skip(1))
+            {
+                let mut style = String::new();
+                for rule in sheet
+                    .rules
+                    .iter()
+                    .filter(|r| r.selector.matches(&CssElement(original)))
+                {
+                    for declaration in &rule.declarations {
+                        style.push_str(&format!(
+                            "{}:{}{};",
+                            declaration.name,
+                            declaration.value,
+                            if declaration.important {
+                                " !important"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
+                }
+                style.push_str(original.attribute("style").unwrap_or_default());
+                if style.is_empty() {
+                    continue;
+                }
+                if let Some(attr) = target.attributes().find(|a| a.name() == "style") {
+                    edits.push((attr.range().start - 5..attr.range().end - 5, String::new()));
+                }
+                let start = target.range().start - 5 + 1 + target.tag_name().name().len();
+                edits.push((start..start, format!(" style=\"{}\"", xml_text(&style))));
+            }
+        }
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        for (range, value) in edits {
+            resource.replace_range(range, &value);
+        }
+        source.push_str(&resource);
+    }
+    source
+}
 
 #[cfg(test)]
 mod tests {
@@ -2216,100 +2310,4 @@ mod tests {
             1
         );
     }
-}
-
-/// Resolve a source element's filter URLs using the same static cascade as import.
-/// Args: element and parsed stylesheet. Returns source IDs in filter-list order.
-fn filter_ids(node: roxmltree::Node<'_, '_>, sheet: &simplecss::StyleSheet<'_>) -> Vec<String> {
-    let mut value = node.attribute("filter").map(|v| (v.to_string(), false));
-    for declaration in sheet
-        .rules
-        .iter()
-        .filter(|r| r.selector.matches(&CssElement(node)))
-        .flat_map(|r| &r.declarations)
-        .chain(
-            simplecss::DeclarationTokenizer::from(node.attribute("style").unwrap_or_default())
-                .collect::<Vec<_>>()
-                .iter(),
-        )
-    {
-        if declaration.name == "filter"
-            && !value
-                .as_ref()
-                .is_some_and(|(_, old)| *old && !declaration.important)
-        {
-            value = Some((declaration.value.to_string(), declaration.important));
-        }
-    }
-    let Some((value, _)) = value else {
-        return Vec::new();
-    };
-    value
-        .split("url(")
-        .skip(1)
-        .filter_map(|v| {
-            v.split(')')
-                .next()?
-                .trim()
-                .trim_matches(['\'', '"'])
-                .strip_prefix('#')
-                .map(str::to_string)
-        })
-        .collect()
-}
-
-/// Preserve source filter units and inline their stylesheet properties.
-/// Args: original SVG XML and its stylesheet. Returns inert vector definitions.
-fn raw_definitions(xml: &roxmltree::Document<'_>, sheet: &simplecss::StyleSheet<'_>) -> String {
-    let mut source = String::new();
-    for node in xml
-        .descendants()
-        .filter(|n| n.parent_element().is_some_and(|p| p.has_tag_name("defs")))
-    {
-        let mut resource = crate::svg_source::xml_node(node);
-        let mut edits = Vec::new();
-        let wrapper = format!("<svg>{resource}</svg>");
-        if let Ok(parsed) = roxmltree::Document::parse(&wrapper) {
-            for (original, target) in node
-                .descendants()
-                .filter(|n| n.is_element())
-                .zip(parsed.descendants().filter(|n| n.is_element()).skip(1))
-            {
-                let mut style = String::new();
-                for rule in sheet
-                    .rules
-                    .iter()
-                    .filter(|r| r.selector.matches(&CssElement(original)))
-                {
-                    for declaration in &rule.declarations {
-                        style.push_str(&format!(
-                            "{}:{}{};",
-                            declaration.name,
-                            declaration.value,
-                            if declaration.important {
-                                " !important"
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
-                }
-                style.push_str(original.attribute("style").unwrap_or_default());
-                if style.is_empty() {
-                    continue;
-                }
-                if let Some(attr) = target.attributes().find(|a| a.name() == "style") {
-                    edits.push((attr.range().start - 5..attr.range().end - 5, String::new()));
-                }
-                let start = target.range().start - 5 + 1 + target.tag_name().name().len();
-                edits.push((start..start, format!(" style=\"{}\"", xml_text(&style))));
-            }
-        }
-        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
-        for (range, value) in edits {
-            resource.replace_range(range, &value);
-        }
-        source.push_str(&resource);
-    }
-    source
 }

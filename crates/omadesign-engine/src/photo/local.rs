@@ -380,8 +380,8 @@ mod tests {
             let reference = full.resized(preview.w, preview.h);
             let mean = preview
                 .data
-                .chunks_exact(4)
-                .zip(reference.data.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(reference.data.as_chunks::<4>().0)
                 .flat_map(|(a, b)| {
                     a[..3]
                         .iter()

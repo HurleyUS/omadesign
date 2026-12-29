@@ -79,7 +79,7 @@ fn raw_native_placement_uses_linear_source_oetf_and_float_file_reopen() {
     pixels.validate_native().unwrap();
     let samples = pixels.samples().unwrap();
     let mut fractional = 0;
-    for (pixel, source) in samples.chunks_exact(4).zip(original.chunks_exact(3)) {
+    for (pixel, source) in samples.as_chunks::<4>().0.iter().zip(original.as_chunks::<3>().0) {
         assert_eq!(pixel[3], 1.0);
         for (value, source) in pixel[..3].iter().zip(source) {
             let linear = f64::from(*source) / 65535.;
@@ -171,7 +171,7 @@ fn raw_native_placement_preserves_actual_target_profile_and_intent() {
         assert_eq!(native.icc_profile.as_slice(), target.icc_profile.as_slice());
         let inks = native.cmyk.as_ref().unwrap();
         assert_eq!(inks.len(), 2048 * 2 * 5);
-        assert!(inks.chunks_exact(5).all(|pixel| pixel[4] == 1.));
+        assert!(inks.as_chunks::<5>().0.iter().all(|pixel| pixel[4] == 1.));
         let path = fixture.0.join(format!("cmyk-intent-{intent}.oma"));
         crate::project::save_to(&doc, &path).unwrap();
         let reopened = crate::project::load_from(&path).unwrap();
@@ -214,7 +214,7 @@ fn raw_native_placement_preserves_actual_target_profile_and_intent() {
                 "CMYK composite changed float samples by {difference}"
             );
         }
-        assert!(decoded.chunks_exact(5).all(|pixel| pixel[4] == 1.));
+        assert!(decoded.as_chunks::<5>().0.iter().all(|pixel| pixel[4] == 1.));
         eprintln!(
             "CMYK intent{intent} float composite: {} samples, max{maximum}, mean{}; tolerance{}",
             decoded.len(),

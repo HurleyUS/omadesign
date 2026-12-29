@@ -58,7 +58,7 @@ pub fn split_glb(b: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
             .and_then(|v| v.checked_add(len))
             .filter(|&v| v <= total)
             .ok_or_else(|| perr("GLB chunk runs past the end of the file"))?;
-        if len % 4 != 0 {
+        if !len.is_multiple_of(4) {
             return Err(perr("GLB chunk is not four-byte aligned"));
         }
         let data = b
@@ -803,7 +803,7 @@ fn primitive(d: &Doc, p: &Value, materials: &[Material]) -> Result<Option<Primit
             None => vec![],
         })
     };
-    let mut normals = vec3s(idx(attrs, "NORMAL"))?;
+    let normals = vec3s(idx(attrs, "NORMAL"))?;
     let uvs: Vec<[f32; 2]> = match idx(attrs, "TEXCOORD_0") {
         Some(a) => d
             .floats(a)?
@@ -854,7 +854,7 @@ fn primitive(d: &Doc, p: &Value, materials: &[Material]) -> Result<Option<Primit
     if raw.iter().any(|&i| i as usize >= n) {
         return Err(perr("index out of range"));
     }
-    if mode == 4 && raw.len() % 3 != 0 {
+    if mode == 4 && !raw.len().is_multiple_of(3) {
         return Err(perr("triangle index count is not divisible by three"));
     }
     let mut indices = Vec::with_capacity(raw.len());
@@ -1109,12 +1109,11 @@ fn preflight(j: &Value) -> Result<()> {
             ("scale", 3),
             ("matrix", 16),
         ] {
-            if let Some(a) = n.get(key) {
-                if a.as_array()
+            if let Some(a) = n.get(key)
+                && a.as_array()
                     .is_none_or(|v| v.len() != width || v.iter().any(|c| c.as_f64().is_none()))
-                {
-                    return Err(perr(format!("node {key}: incorrect numeric array")));
-                }
+            {
+                return Err(perr(format!("node {key}: incorrect numeric array")));
             }
         }
         if arr(n, "children").iter().any(|v| v.as_u64().is_none()) {

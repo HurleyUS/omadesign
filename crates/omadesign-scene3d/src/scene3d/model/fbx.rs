@@ -761,7 +761,8 @@ fn build_mesh(
     });
 
     type Key = (u32, [u32; 3], [u32; 2]);
-    let mut prims: Vec<(Option<usize>, Primitive, HashMap<Key, u32>, Vec<bool>)> = vec![];
+    type PrimBucket = (Option<usize>, Primitive, HashMap<Key, u32>, Vec<bool>);
+    let mut prims: Vec<PrimBucket> = vec![];
     let mut corners: Vec<(usize, usize)> = vec![];
     let mut poly = 0usize;
     for (pv, &raw) in pvi.iter().enumerate() {

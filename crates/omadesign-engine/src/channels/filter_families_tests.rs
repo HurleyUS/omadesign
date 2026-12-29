@@ -147,7 +147,7 @@ fn craft_channel_filter_families_morphology_motion_and_mosaic_match_independent_
         for x in 0..5 {
             expected.push(
                 (-1..=1)
-                    .map(|d| f64::from(values[y * 5 + (x as i32 + d).clamp(0, 4) as usize]))
+                    .map(|d| f64::from(values[y * 5 + (x + d).clamp(0, 4) as usize]))
                     .sum::<f64>() as f32
                     / 3.,
             );
@@ -217,9 +217,9 @@ fn craft_channel_filter_families_tonal_alpha_and_strength_match_explicit_equatio
         &storage::check,
     )
     .unwrap();
-    for i in 0..5 {
+    for (i, &m) in mask.iter().enumerate() {
         let before = source.samples[i];
-        let expected = before + ((1. - before) - before) * (0.375 * mask[i]);
+        let expected = before + ((1. - before) - before) * (0.375 * m);
         assert_eq!(result.samples[i].to_bits(), expected.to_bits());
     }
     for kind in [Kind::Grayscale, Kind::Vibrance, Kind::HueSaturation] {
@@ -300,7 +300,7 @@ fn craft_channel_filter_families_unsharp_and_convolution_match_independent_kerne
                         sum += f64::from(
                             source.samples
                                 [(y + dy).clamp(0, 2) as usize * 5 + (x + dx).clamp(0, 4) as usize],
-                        ) * f64::from(kernel[((dy + 1) * 3 + dx + 1) as usize]);
+                        ) * kernel[((dy + 1) * 3 + dx + 1) as usize];
                     }
                 }
                 expected.push(

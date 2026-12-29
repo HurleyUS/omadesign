@@ -310,7 +310,7 @@ fn illustrator_embedded_picture_keeps_exact_rotation_and_labels_shear() {
             sheared
         );
         let pixels = layer.kind.pixels().unwrap();
-        assert!(pixels.data.chunks_exact(4).any(|p| p[3] > 0));
+        assert!(pixels.data.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
         if !sheared {
             assert!((rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
             let transform = crate::compositor::layer_pixel_transform(layer);
@@ -1031,7 +1031,7 @@ fn independent_external_roundtrip(source: &Path, sha256: &str, reopened: &Docume
     assert!(pdf_pixels.w.abs_diff(svg_width) <= 1 && pdf_pixels.h.abs_diff(svg_height) <= 1);
     let pdf_nonwhite = pdf_pixels
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|pixel| pixel[3] > 0 && pixel[..3].iter().any(|channel| *channel < 250))
         .count();
     assert!(

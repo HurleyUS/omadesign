@@ -199,14 +199,22 @@ pub(super) fn rows(
         path,
         transform,
         nonzero,
-        &[],
-        tiny_skia::Transform::identity(),
-        None,
-        width,
-        height,
+        ClipMask {
+            clips: &[],
+            clip_view: tiny_skia::Transform::identity(),
+            mask: None,
+        },
+        [width, height],
         check,
         consume,
     )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ClipMask<'a> {
+    pub(super) clips: &'a [Option<Clip>],
+    pub(super) clip_view: tiny_skia::Transform,
+    pub(super) mask: Option<&'a ShapeMask<'a>>,
 }
 
 /// Intersect all geometric boundaries before integrating native mask weights.
@@ -216,14 +224,17 @@ pub(super) fn rows_clipped(
     path: &Path,
     transform: tiny_skia::Transform,
     nonzero: bool,
-    clips: &[Option<Clip>],
-    clip_view: tiny_skia::Transform,
-    mask: Option<&ShapeMask<'_>>,
-    width: u32,
-    height: u32,
+    clip_mask: ClipMask<'_>,
+    extent: [u32; 2],
     check: &dyn CancellationCheck,
     mut consume: impl FnMut(u32, &[f64]) -> Result<(), String>,
 ) -> Result<(), String> {
+    let ClipMask {
+        clips,
+        clip_view,
+        mask,
+    } = clip_mask;
+    let [width, height] = extent;
     check.check()?;
     let groups = 1 + clips.len() + usize::from(mask.is_some());
     if groups > 66 {
