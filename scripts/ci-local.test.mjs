@@ -63,6 +63,7 @@ const REAL_BASH = resolveBinary('bash');
 const REAL_MKFIFO = resolveBinary('mkfifo');
 const REAL_STAT = resolveBinary('stat');
 const REAL_TAR = resolveBinary('tar');
+const REAL_PRINTF = resolveBinary('printf');
 
 function getFsType(dir) {
   try {
@@ -1883,4 +1884,849 @@ test('ci-local.sh domain-crate strict Clippy gate fails closed on domain warning
       assert.ok(!calls.some((c) => c.startsWith('test ')), calls.join('\n'));
     }
   });
+});
+
+test('ci-local.sh pre-set BASH_FUNC_* scrub, Bash 5.3 FD-preserving unset BASH_XTRACEFD, POSIXLY_CORRECT smuggling, and bootstrap_path hardening', async () => {
+  const root = makeFixtureRoot('omadesign-ci-sec6-');
+  try {
+    const homeDir = path.join(root, 'home');
+    const tmpDir = path.join(homeDir, 'tmp');
+    const probeBin = path.join(root, 'probe-bin');
+    const repoDir = path.join(root, 'repo');
+    const probeCwd = path.join(root, 'probe-cwd');
+    const hijackLog = path.join(root, 'hijack.log');
+    const cargoProbeRan = path.join(root, 'cargo-probe.ran');
+    const nodeArgvLog = path.join(root, 'node-argv.log');
+    const colonDecoyDir = path.join(root, 'colon-decoy');
+    const colonHome = `${colonDecoyDir}:tail`;
+    const colonHits = path.join(root, 'colon-decoy.hits');
+    const lfHome = path.join(root, 'lf\nhome');
+    const crHome = path.join(root, 'cr\rhome');
+    const ctrlHits = path.join(root, 'ctrl-home.hits');
+    const relCwd = path.join(root, 'relpath-cwd');
+    const relSub = path.join(relCwd, 'relbin');
+    const relHits = path.join(root, 'relpath-decoy.hits');
+    const absLfDecoyDir = path.join(root, 'abs-lf-decoy');
+    const lfPathHits = path.join(root, 'lf-path-decoy.hits');
+
+    for (const d of [tmpDir, probeBin, probeCwd, colonDecoyDir, relCwd, relSub, absLfDecoyDir]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    // Harmless `a1b` files catch unquoted `a*b` globbing during function scrubbing.
+    fs.writeFileSync(path.join(probeCwd, 'a1b'), '');
+
+    populateStubRepo(repoDir);
+    fs.writeFileSync(path.join(repoDir, 'a1b'), '');
+    // Second test file strictly inside the temp fixture so Stage 5a's `scripts/suite/*.test.mjs`
+    // glob expansion is verified non-vacuously via logged raw argv to the wrapped `node`.
+    fs.writeFileSync(
+      path.join(repoDir, 'scripts', 'suite', 'glob-probe.test.mjs'),
+      "import test from 'node:test'; test('glob probe', () => {});\n",
+    );
+    await initGitRepo(repoDir);
+
+    // Dirty decoy git repo & allow-all gitleaks config for ambient dynamic-scrub verification.
+    const dirtyDecoy = path.join(root, 'dirty-decoy');
+    populateStubRepo(dirtyDecoy);
+    await initGitRepo(dirtyDecoy);
+    fs.writeFileSync(path.join(dirtyDecoy, 'decoy-leak.txt'), SYNTH_LINE);
+    await gitCmd(dirtyDecoy, 'add', 'decoy-leak.txt');
+    await gitCmd(dirtyDecoy, 'commit', '-q', '-m', 'Dirty decoy leak');
+
+    const allowAllCfg = path.join(root, 'allow-all.toml');
+    fs.writeFileSync(allowAllCfg, 'title = "poison"\n[allowlist]\nregexes = [".*"]\npaths = [".*"]\n');
+
+    // Dedicated probe toolchain:
+    // - `cargo` stub runs child shell/env/FD/PATH checks on `cargo test` (never corrupting JSON stdout of
+    //   `cargo metadata` or `cargo clippy --message-format=json`).
+    // - `node` wrapper logs raw argv for `--test` invocations before exec'ing REAL_NODE so Node 26's
+    //   internal glob expansion cannot make GLOBIGNORE='*' / noglob tests vacuous.
+    createStubToolchain(probeBin);
+    const metaJson = JSON.stringify({
+      workspace_members: WORKSPACE_CRATES.map((n) => `${n} 0.6.10 (path+file:///repo)`),
+      packages: WORKSPACE_CRATES.map((n) => ({
+        name: n,
+        id: `${n} 0.6.10 (path+file:///repo)`,
+      })),
+    });
+    const childProbePy = [
+      'import fcntl, os, sys',
+      'banned_dirs = set(sys.argv[1:3])',
+      'banned_exact = {',
+      '  "POSIXLY_CORRECT", "TMOUT", "SHELLOPTS", "BASHOPTS",',
+      '  "GLOBIGNORE", "FUNCNEST", "BASH_COMPAT", "BASH_XTRACEFD", "PS4",',
+      '  "TAR_OPTIONS", "UNZIP", "UNZIPOPT", "GZIP", "BZIP", "BZIP2",',
+      '  "XZ_OPT", "XZ_DEFAULTS", "_ci_var",',
+      '  "GIT_DIR", "GIT_WORK_TREE", "GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML",',
+      '  "PYTHONPATH", "PYTHONSTARTUP", "OMADESIGN_TAG", "OMA_TEST", "HOST_XDG_TEST",',
+      '  "CI_WORK", "CI_TMPDIR", "BASE_TMPDIR", "EMPTY_IGNORE",',
+      '  "STRICT", "SKIP_GITLEAKS", "REQUIRE_GITLEAKS", "REPO_DIR",',
+      '  "PYTHON_BIN", "CANON_HOME", "IN_GIT_REPO", "_saved_oma_require_inkscape",',
+      '}',
+      'bad = [',
+      '  k for k in os.environ',
+      '  if k.startswith(("BASH_FUNC_", "_fleet_ci_", "_omadesign_ci_"))',
+      '  or k in banned_exact',
+      ']',
+      'if bad:',
+      '  sys.stderr.write("CHILD_ENV_LEAK:" + ",".join(sorted(bad)) + "\\n")',
+      '  sys.exit(1)',
+      'raw_path = os.environ.get("PATH", "")',
+      'parts = raw_path.split(":") if raw_path else []',
+      'if not parts:',
+      '  sys.stderr.write("CHILD_EMPTY_PATH\\n")',
+      '  sys.exit(1)',
+      'for p in parts:',
+      '  if not p or not p.startswith("/") or "\\n" in p or "\\r" in p or p in banned_dirs:',
+      '    sys.stderr.write("CHILD_BAD_PATH_ENTRY:" + repr(p) + "\\n")',
+      '    sys.exit(1)',
+      'if os.environ.get("EXPECT_USR_BIN") == "1" and "/usr/bin" not in parts:',
+      '  sys.stderr.write("CHILD_MISSING_USR_BIN:" + raw_path + "\\n")',
+      '  sys.exit(1)',
+      'extra_fds = []',
+      'for fd in range(3, 1024):',
+      '  try:',
+      '    fcntl.fcntl(fd, fcntl.F_GETFD)',
+      '    extra_fds.append(fd)',
+      '  except OSError:',
+      '    pass',
+      'if extra_fds:',
+      '  sys.stderr.write("CHILD_FD_LEAK:" + ",".join(map(str, extra_fds)) + "\\n")',
+      '  sys.exit(1)',
+    ].join('\n');
+
+    const shSingleQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+    writeExecutable(
+      path.join(probeBin, 'cargo'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "\${1:-}" in
+  --version) echo "cargo 1.90.0-stub" ;;
+  metadata) printf '%s\\n' '${metaJson}' ;;
+  clippy)
+    if [[ " $* " == *" --message-format=json "* ]]; then
+      printf '%s\\n' '{"reason":"build-finished","success":true}'
+    fi
+    exit 0
+    ;;
+  test)
+    if [[ -n "$(compgen -A function || true)" ]]; then
+      echo "CHILD_FUNC_LEAK:$(compgen -A function | tr '\\n' ',')" >&2
+      exit 1
+    fi
+    for opt_ch in a C f k; do
+      if [[ "$-" == *"$opt_ch"* ]]; then
+        echo "CHILD_OPT_LEAK:$opt_ch ($-)" >&2
+        exit 1
+      fi
+    done
+    if [[ "$IFS" != $' \\t\\n' ]]; then
+      echo "CHILD_IFS_LEAK" >&2
+      exit 1
+    fi
+    if shopt -q nocasematch || shopt -q inherit_errexit || shopt -q localvar_inherit || shopt -q varredir_close; then
+      echo "CHILD_SHOPT_LEAK" >&2
+      exit 1
+    fi
+    ${shSingleQuote(REAL_PYTHON3)} -I -B -c ${shSingleQuote(childProbePy)} ${shSingleQuote(colonDecoyDir)} ${shSingleQuote(absLfDecoyDir)}
+    : > ${shSingleQuote(cargoProbeRan)}
+    echo "OMADESIGN_SEC6_CARGO_PROBE_OK"
+    exit 0
+    ;;
+  *) exit 0 ;;
+esac
+`,
+    );
+
+    fs.rmSync(path.join(probeBin, 'node'), { force: true });
+    writeExecutable(
+      path.join(probeBin, 'node'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--test" ]]; then
+  ${JSON.stringify(REAL_PYTHON3)} -I -B -c 'import json, sys; open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(sys.argv[2:]) + "\\n")' ${JSON.stringify(nodeArgvLog)} "$@"
+fi
+exec ${JSON.stringify(REAL_NODE)} "$@"
+`,
+    );
+
+    const LAUNCHER_PY = `
+import json, os, subprocess, sys
+
+cfg = json.loads(sys.argv[1])
+mode = cfg["mode"]
+cwd = cfg["cwd"]
+cmd = cfg["cmd"]
+hijack_log = cfg.get("hijackLog", "")
+printf_bin = cfg.get("printfBin", "")
+extra_env = cfg.get("env", {})
+
+def sh_single_quote(s):
+    return "'" + s.replace("'", "'\\"'\\"'") + "'"
+
+def make_func_body(name):
+    q_name = sh_single_quote(name)
+    q_log = sh_single_quote(hijack_log)
+    q_pf = sh_single_quote(printf_bin)
+    return (
+        f"() {{ {q_pf} 'HIJACK_%s\\\\n' {q_name} >> {q_log}; "
+        f"{q_pf} 'HIJACK_%s\\\\n' {q_name} >&2; return 0; }}"
+    )
+
+env = {
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+}
+
+close_stdin = bool(cfg.get("closeStdin", False))
+if mode in ("full", "full_closed_stdin"):
+    shadow_names = [
+        "set", "unset", "builtin", "command", "compgen", "read", "true", ":",
+        "shopt", "export", "exec", "printf", "exit", "wait", "env", "readlink",
+        "dirname", "basename", "cd", "umask", "mkdir", "rm", "chmod", "tr", "type",
+        "bash", "sh", "git", "python3", "gitleaks", "node", "cargo", "find",
+        "mktemp", "stat", "awk", "cat",
+        "-f", "--", "-e", "-v", "a:b", "a*b",
+    ]
+    for name in shadow_names:
+        env[f"BASH_FUNC_{name}%%"] = make_func_body(name)
+    if mode == "full_closed_stdin":
+        env["SHELLOPTS"] = "errexit:allexport:noclobber:noglob:keyword"
+        close_stdin = True
+    else:
+        env["SHELLOPTS"] = "allexport:noclobber:noglob:keyword"
+    env["BASHOPTS"] = "nocasematch:localvar_inherit:varredir_close"
+    env["TMOUT"] = "1"
+    env["IFS"] = "a:e:"
+    env["GLOBIGNORE"] = "*"
+    env["FUNCNEST"] = "2"
+    env["BASH_COMPAT"] = "4.2"
+    env["BASH_XTRACEFD"] = "2"
+    env["PS4"] = "HOSTILE_PS4+"
+    env["TAR_OPTIONS"] = "--checkpoint=1 --checkpoint-action=exec=false"
+    env["UNZIP"] = "-Z"
+    env["UNZIPOPT"] = "-Z"
+    env["GZIP"] = "--invalid-hostile-gzip-opt"
+    env["BZIP"] = "--invalid-hostile-bzip-opt"
+    env["BZIP2"] = "--invalid-hostile-bzip2-opt"
+    env["XZ_OPT"] = "--invalid-hostile-xz-opt"
+    env["XZ_DEFAULTS"] = "--invalid-hostile-xz-defaults"
+elif mode == "smuggle_one":
+    env["POSIXLY_CORRECT"] = "1"
+    env["BASH_FUNC_my-cmd%%"] = make_func_body("my-cmd")
+elif mode == "smuggle_empty":
+    env["POSIXLY_CORRECT"] = ""
+    env["BASH_FUNC_my-cmd%%"] = make_func_body("my-cmd")
+elif mode == "posix_valid":
+    env["POSIXLY_CORRECT"] = "1"
+    for name in (
+        "builtin", "command", "compgen", "read", "true", "shopt", "env",
+        "readlink", "dirname", "basename", "cd", "umask", "mkdir", "rm",
+        "chmod", "tr", "type", "git", "python3", "gitleaks", "node", "cargo",
+        "find", "mktemp", "stat", "awk", "cat",
+    ):
+        env[f"BASH_FUNC_{name}%%"] = make_func_body(name)
+elif mode == "clean":
+    pass
+else:
+    sys.stderr.write(f"launcher internal error: unknown mode {mode!r}\\n")
+    sys.exit(2)
+
+for k, v in extra_env.items():
+    if v is None:
+        env.pop(k, None)
+    else:
+        env[k] = v
+
+def _close_fd0():
+    try:
+        os.close(0)
+    except OSError:
+        pass
+
+proc = subprocess.run(
+    cmd,
+    cwd=cwd,
+    env=env,
+    stdin=None if close_stdin else subprocess.DEVNULL,
+    close_fds=True,
+    preexec_fn=_close_fd0 if close_stdin else None,
+)
+if proc.returncode < 0:
+    os.kill(os.getpid(), -proc.returncode)
+sys.exit(proc.returncode)
+`;
+
+    async function runViaLauncher({ mode, cwd, env = {}, cmd, closeStdin = false }) {
+      fs.rmSync(hijackLog, { force: true });
+      const payload = JSON.stringify({
+        mode,
+        cwd,
+        env,
+        cmd,
+        closeStdin,
+        hijackLog,
+        printfBin: REAL_PRINTF,
+      });
+      try {
+        const { stdout, stderr } = await execFile(
+          REAL_PYTHON3,
+          ['-I', '-B', '-c', LAUNCHER_PY, payload],
+          {
+            env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
+            maxBuffer: 10 * 1024 * 1024,
+          },
+        );
+        return { code: 0, signal: null, stdout, stderr };
+      } catch (err) {
+        return {
+          code: typeof err.code === 'number' ? err.code : null,
+          signal: err.signal ?? null,
+          stdout: err.stdout || '',
+          stderr: err.stderr || '',
+        };
+      }
+    }
+
+    function assertNoHijack(label) {
+      if (fs.existsSync(hijackLog)) {
+        const content = fs.readFileSync(hijackLog, 'utf8');
+        assert.equal(content, '', `${label}: hostile BASH_FUNC_* executed!\n${content}`);
+      }
+    }
+
+    function clearProbes() {
+      fs.rmSync(cargoProbeRan, { force: true });
+      fs.rmSync(nodeArgvLog, { force: true });
+    }
+
+    function assertProbesRan(label) {
+      assert.ok(fs.existsSync(cargoProbeRan), `${label}: cargo child probe did not run`);
+      assert.ok(fs.existsSync(nodeArgvLog), `${label}: node argv log was not written`);
+      const invocations = fs
+        .readFileSync(nodeArgvLog, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const suiteCall = invocations.find((argv) => argv.includes('scripts/version.test.mjs'));
+      assert.ok(
+        suiteCall,
+        `${label}: missing Stage 5a node --test invocation in ${JSON.stringify(invocations)}`,
+      );
+      assert.ok(
+        suiteCall.includes('scripts/suite/glob-probe.test.mjs'),
+        `${label}: Stage 5a argv missing expanded glob-probe.test.mjs: ${JSON.stringify(suiteCall)}`,
+      );
+      assert.ok(
+        suiteCall.includes('scripts/suite/stub.test.mjs'),
+        `${label}: Stage 5a argv missing expanded stub.test.mjs: ${JSON.stringify(suiteCall)}`,
+      );
+      assert.ok(
+        !suiteCall.some((arg) => arg.includes('*')),
+        `${label}: Stage 5a argv contained unexpanded glob '*': ${JSON.stringify(suiteCall)}`,
+      );
+    }
+
+    const baseHostileEnv = (extra = {}) => ({
+      HOME: homeDir,
+      PATH: `${probeBin}:/usr/bin:/bin`,
+      TMPDIR: tmpDir,
+      FLEET_CI_REPO_DIR: repoDir,
+      ...extra,
+    });
+
+    // 6.0a Positive control: hostile shadows load cleanly with zero bash import errors,
+    //      hijack an unhardened bash shell (including exec/exit/gitleaks/git/python3/node/cargo),
+    //      and activate all hostile SHELLOPTS/BASHOPTS/archive env vars.
+    {
+      const res = await runViaLauncher({
+        mode: 'full',
+        cwd: probeCwd,
+        env: { HOME: homeDir, PATH: `${probeBin}:/usr/bin:/bin` },
+        cmd: [
+          REAL_BASH,
+          '-c',
+          `
+          pf="$1"
+          set -e
+          unset -f gitleaks
+          builtin true
+          command true
+          compgen -A function
+          shopt -q nocasematch
+          exec /bin/false
+          exit 42
+          gitleaks_rc=0
+          gitleaks || gitleaks_rc=$?
+          git status
+          python3 -c "import sys; sys.exit(99)"
+          node -e "process.exit(99)"
+          cargo --version
+          readlink /tmp
+          env
+          "$pf" "GL_RC:%d\\n" "$gitleaks_rc"
+          "$pf" "OPTS:%s\\n" "$-"
+          "$pf" "TMOUT:%s\\n" "$TMOUT"
+          "$pf" "GLOBIGNORE:%s\\n" "$GLOBIGNORE"
+          "$pf" "FUNCNEST:%s\\n" "$FUNCNEST"
+          "$pf" "BASH_COMPAT:%s\\n" "$BASH_COMPAT"
+          "$pf" "BASH_XTRACEFD:%s\\n" "$BASH_XTRACEFD"
+          "$pf" "PS4:%s\\n" "$PS4"
+          "$pf" "TAR_OPTIONS:%s\\n" "$TAR_OPTIONS"
+          "$pf" "UNZIP:%s\\n" "$UNZIP"
+          "$pf" "UNZIPOPT:%s\\n" "$UNZIPOPT"
+          "$pf" "GZIP:%s\\n" "$GZIP"
+          "$pf" "BZIP:%s\\n" "$BZIP"
+          "$pf" "BZIP2:%s\\n" "$BZIP2"
+          "$pf" "XZ_OPT:%s\\n" "$XZ_OPT"
+          "$pf" "XZ_DEFAULTS:%s\\n" "$XZ_DEFAULTS"
+          POSIXLY_CORRECT=1
+          unset -f -- unset builtin command compgen shopt
+          set +o posix +o keyword
+          if builtin shopt -q nocasematch; then "$pf" "NOCASEMATCH:on\\n"; fi
+          if builtin shopt -q localvar_inherit; then "$pf" "LOCALVAR_INHERIT:on\\n"; fi
+          if builtin shopt -q varredir_close; then "$pf" "VARREDIR_CLOSE:on\\n"; fi
+          "$pf" "FUNCS_START\\n"
+          builtin compgen -A function
+          "$pf" "FUNCS_END\\n"
+          `,
+          '_',
+          REAL_PRINTF,
+        ],
+      });
+      assert.equal(res.signal, null, `6.0a signal: ${res.signal}`);
+      assert.equal(res.code, 0, `6.0a failed: stdout=${res.stdout} stderr=${res.stderr}`);
+      assert.ok(!res.stdout.includes('error importing function definition'), res.stdout);
+      assert.ok(!res.stderr.includes('error importing function definition'), res.stderr);
+      const hits = fs.readFileSync(hijackLog, 'utf8').trim().split('\n');
+      for (const expectedHit of [
+        'HIJACK_set', 'HIJACK_unset', 'HIJACK_builtin', 'HIJACK_command', 'HIJACK_compgen',
+        'HIJACK_shopt', 'HIJACK_exec', 'HIJACK_exit', 'HIJACK_gitleaks', 'HIJACK_git',
+        'HIJACK_python3', 'HIJACK_node', 'HIJACK_cargo', 'HIJACK_readlink', 'HIJACK_env',
+      ]) {
+        assert.ok(hits.includes(expectedHit), `6.0a missing ${expectedHit} in hijack.log: ${hits}`);
+      }
+      for (const needle of [
+        'GL_RC:0',
+        'TMOUT:1',
+        'GLOBIGNORE:*',
+        'FUNCNEST:2',
+        'BASH_COMPAT:4.2',
+        'BASH_XTRACEFD:2',
+        'PS4:HOSTILE_PS4+',
+        'TAR_OPTIONS:--checkpoint=1 --checkpoint-action=exec=false',
+        'UNZIP:-Z',
+        'UNZIPOPT:-Z',
+        'GZIP:--invalid-hostile-gzip-opt',
+        'BZIP:--invalid-hostile-bzip-opt',
+        'BZIP2:--invalid-hostile-bzip2-opt',
+        'XZ_OPT:--invalid-hostile-xz-opt',
+        'XZ_DEFAULTS:--invalid-hostile-xz-defaults',
+        'NOCASEMATCH:on',
+        'LOCALVAR_INHERIT:on',
+        'VARREDIR_CLOSE:on',
+      ]) {
+        assert.ok(res.stdout.includes(needle), `6.0a missing ${needle} in stdout:\n${res.stdout}`);
+      }
+      const optsLine = res.stdout.split('\n').find((l) => l.startsWith('OPTS:')) || '';
+      for (const flagCh of ['a', 'C', 'f', 'k']) {
+        assert.ok(optsLine.includes(flagCh), `6.0a missing shell opt '${flagCh}' in '${optsLine}'`);
+      }
+      const fnLines = new Set(res.stdout.split('\n'));
+      for (const expectedFn of [
+        'set', 'read', 'true', ':', 'export', 'exec', 'printf', 'exit', 'wait', 'env',
+        'readlink', 'dirname', 'basename', 'cd', 'umask', 'mkdir', 'rm', 'chmod', 'tr',
+        'type', 'bash', 'sh', 'git', 'python3', 'gitleaks', 'node', 'cargo', 'find',
+        'mktemp', 'stat', 'awk', 'cat', '-f', '--', '-e', '-v', 'a:b', 'a*b',
+      ]) {
+        assert.ok(fnLines.has(expectedFn), `6.0a missing imported function '${expectedFn}'`);
+      }
+    }
+
+    // 6.0b Positive controls: genuinely closed FD 0 + errexit under full_closed_stdin,
+    //      and on Bash >= 5.3 bare `builtin unset -v -- BASH_XTRACEFD` drops FD 2 and FD 1.
+    {
+      const res = await runViaLauncher({
+        mode: 'full_closed_stdin',
+        cwd: probeCwd,
+        env: { HOME: homeDir, PATH: `${probeBin}:/usr/bin:/bin` },
+        cmd: [
+          REAL_BASH,
+          '-c',
+          `
+          POSIXLY_CORRECT=1
+          unset -f -- unset builtin set
+          set +o posix
+          if { builtin true 9<&0; } 2>/dev/null; then
+            "$1" "FD0_OPEN\\n"
+          else
+            "$1" "FD0_CLOSED\\n"
+          fi
+          "$1" "OPTS:%s\\n" "$-"
+          `,
+          '_',
+          REAL_PRINTF,
+        ],
+      });
+      assert.equal(res.signal, null);
+      assert.equal(res.code, 0, `6.0b closed-stdin control failed: ${res.stdout}${res.stderr}`);
+      assertNoHijack('6.0b full_closed_stdin control');
+      assert.ok(res.stdout.split('\n').includes('FD0_CLOSED'), res.stdout);
+      const optsLine = res.stdout.split('\n').find((l) => l.startsWith('OPTS:')) || '';
+      assert.ok(optsLine.includes('e'), `6.0b expected errexit ('e') in '${optsLine}'`);
+
+      const verOut = execFileSync(REAL_BASH, ['-c', 'printf "%s.%s\\n" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], {
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin' },
+      }).trim();
+      const [bashMajor, bashMinor] = verOut.split('.').map(Number);
+      if (bashMajor > 5 || (bashMajor === 5 && bashMinor >= 3)) {
+        const drop2 = await runViaLauncher({
+          mode: 'clean',
+          cwd: probeCwd,
+          env: { HOME: homeDir, PATH: '/usr/bin:/bin', BASH_XTRACEFD: '2' },
+          cmd: [REAL_BASH, '-c', 'builtin unset -v -- BASH_XTRACEFD; echo "OUT_OK"; echo "ERR_LOST" >&2'],
+        });
+        assert.equal(drop2.signal, null);
+        assert.notEqual(drop2.code, 0, `6.0b expected bare unset BASH_XTRACEFD=2 to fail on Bash ${verOut}`);
+        assert.match(drop2.stdout, /OUT_OK/);
+        assert.equal(drop2.stderr, '', `6.0b expected empty stderr after bare unset BASH_XTRACEFD=2: ${drop2.stderr}`);
+
+        const drop1 = await runViaLauncher({
+          mode: 'clean',
+          cwd: probeCwd,
+          env: { HOME: homeDir, PATH: '/usr/bin:/bin', BASH_XTRACEFD: '1' },
+          cmd: [REAL_BASH, '-c', 'builtin unset -v -- BASH_XTRACEFD; echo "ERR_OK" >&2; echo "OUT_LOST"'],
+        });
+        assert.equal(drop1.signal, null);
+        assert.notEqual(drop1.code, 0, `6.0b expected bare unset BASH_XTRACEFD=1 to fail on Bash ${verOut}`);
+        assert.match(drop1.stderr, /ERR_OK/);
+        assert.equal(drop1.stdout, '', `6.0b expected empty stdout after bare unset BASH_XTRACEFD=1: ${drop1.stdout}`);
+      }
+    }
+
+    // 6.1 Clean-pass under BOTH full_closed_stdin (BASH_XTRACEFD=2 + closed FD 0 + errexit)
+    //     and full (BASH_XTRACEFD=1), plus ambient dynamic poison + caller-exported _saved_oma_require_inkscape.
+    for (const [hMode, xfd] of [
+      ['full_closed_stdin', '2'],
+      ['full', '1'],
+    ]) {
+      const label = `6.1(${hMode},BASH_XTRACEFD=${xfd})`;
+      clearProbes();
+      const res = await runViaLauncher({
+        mode: hMode,
+        cwd: repoDir,
+        env: baseHostileEnv({
+          BASH_XTRACEFD: xfd,
+          GIT_DIR: path.join(dirtyDecoy, '.git'),
+          GIT_WORK_TREE: dirtyDecoy,
+          GITLEAKS_CONFIG: allowAllCfg,
+          GITLEAKS_CONFIG_TOML: allowAllCfg,
+          PYTHONPATH: '/nonexistent-sec6',
+          PYTHONSTARTUP: '/nonexistent-sec6-startup.py',
+          OMADESIGN_TAG: 'v9.9.9',
+          OMA_TEST: '1',
+          HOST_XDG_TEST: '1',
+          _saved_oma_require_inkscape: '1',
+        }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(res.signal, null, `${label} signal=${res.signal}`);
+      assert.equal(res.code, 0, `${label} failed: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack(label);
+      assertProbesRan(label);
+      assert.match(res.stdout, /OMADESIGN_SEC6_CARGO_PROBE_OK/);
+      assert.match(res.stdout, /ALL STAGES PASSED/);
+      assert.match(res.stderr, /no leaks found/);
+    }
+
+    // 6.2 Fail-closed stderr preservation under BASH_XTRACEFD=2 (closed stdin) & BASH_XTRACEFD=1,
+    //     plus non-vacuous BASHOPTS=nocasematch verification (--SKIP-GITLEAKS -> exit 2 on stderr).
+    for (const [hMode, xfd] of [
+      ['full_closed_stdin', '2'],
+      ['full', '1'],
+    ]) {
+      const label = `6.2(${hMode},BASH_XTRACEFD=${xfd})`;
+      const res = await runViaLauncher({
+        mode: hMode,
+        cwd: repoDir,
+        env: baseHostileEnv({ BASH_XTRACEFD: xfd }),
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--strict', '--skip-gitleaks'],
+      });
+      assert.equal(res.signal, null, `${label} signal=${res.signal}`);
+      assert.equal(res.code, 1, `${label} expected rc=1, got ${res.code}: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack(label);
+      assert.equal(res.stdout, '', `${label} expected empty stdout`);
+      assert.match(res.stderr, /ERROR \[ci-local\]: Refusing --skip-gitleaks/);
+    }
+
+    {
+      const label = '6.2(nocasematch,--SKIP-GITLEAKS)';
+      const res = await runViaLauncher({
+        mode: 'full',
+        cwd: repoDir,
+        env: baseHostileEnv({ BASH_XTRACEFD: '2' }),
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--SKIP-GITLEAKS'],
+      });
+      assert.equal(res.signal, null, `${label} signal=${res.signal}`);
+      assert.equal(res.code, 2, `${label} expected rc=2, got ${res.code}: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack(label);
+      assert.equal(res.stdout, '', `${label} expected empty stdout`);
+      assert.match(res.stderr, /ERROR \[ci-local\]: Unknown option: --SKIP-GITLEAKS/);
+    }
+
+    // 6.3 Dirty fixtures (untracked working-tree leak & committed HEAD leak) still fail closed
+    //     with `leaks found` on stderr when BASH_FUNC_gitleaks%% and BASH_FUNC_env%% return 0.
+    {
+      const leakFile = path.join(repoDir, 'src', 'sec6_untracked_leak.rs');
+      fs.mkdirSync(path.dirname(leakFile), { recursive: true });
+      fs.writeFileSync(leakFile, SYNTH_LINE);
+      const res = await runViaLauncher({
+        mode: 'full',
+        cwd: repoDir,
+        env: baseHostileEnv({ BASH_XTRACEFD: '2' }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      fs.rmSync(path.join(repoDir, 'src'), { recursive: true, force: true });
+      assert.equal(res.signal, null);
+      assert.equal(res.code, 1, `6.3 untracked leak expected rc=1: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack('6.3 dirty untracked');
+      assert.match(res.stdout, /Scanning \d+ unstaged\/untracked working-tree file/);
+      assert.match(res.stderr, /leaks found/);
+    }
+
+    {
+      const dirtyHeadRepo = path.join(root, 'dirty-head-repo');
+      populateStubRepo(dirtyHeadRepo);
+      fs.writeFileSync(path.join(dirtyHeadRepo, 'committed_leak.txt'), SYNTH_LINE);
+      await initGitRepo(dirtyHeadRepo);
+      const res = await runViaLauncher({
+        mode: 'full',
+        cwd: dirtyHeadRepo,
+        env: baseHostileEnv({ FLEET_CI_REPO_DIR: dirtyHeadRepo, BASH_XTRACEFD: '2' }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(res.signal, null);
+      assert.equal(res.code, 1, `6.3 committed leak expected rc=1: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack('6.3 dirty committed');
+      assert.match(res.stdout, /Scanning local commit history/);
+      assert.match(res.stderr, /leaks found/);
+    }
+
+    // 6.4 POSIXLY_CORRECT smuggling (1, "", and 1 + BASH_XTRACEFD=2) fails closed via env -0
+    //     on stderr; valid POSIXLY_CORRECT=1 clean identifier shadows pass cleanly.
+    for (const [smuggleMode, extra] of [
+      ['smuggle_one', {}],
+      ['smuggle_empty', {}],
+      ['smuggle_one', { BASH_XTRACEFD: '2' }],
+    ]) {
+      const label = `6.4(${smuggleMode}${extra.BASH_XTRACEFD ? ',BASH_XTRACEFD=2' : ''})`;
+      const res = await runViaLauncher({
+        mode: smuggleMode,
+        cwd: repoDir,
+        env: baseHostileEnv(extra),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(res.signal, null, `${label} signal=${res.signal}`);
+      assert.equal(res.code, 1, `${label} expected rc=1: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack(label);
+      assert.equal(res.stdout, '', `${label} expected empty stdout`);
+      assert.match(
+        res.stderr,
+        /ERROR \[ci-local\]: refusing residual BASH_FUNC_\* environment variable: BASH_FUNC_my-cmd%%/,
+      );
+    }
+
+    {
+      const label = '6.4(posix_valid)';
+      clearProbes();
+      const res = await runViaLauncher({
+        mode: 'posix_valid',
+        cwd: repoDir,
+        env: baseHostileEnv(),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(res.signal, null);
+      assert.equal(res.code, 0, `${label} failed: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assertNoHijack(label);
+      assert.ok(!res.stdout.includes('error importing function definition'), res.stdout);
+      assert.ok(!res.stderr.includes('error importing function definition'), res.stderr);
+      assertProbesRan(label);
+      assert.match(res.stdout, /OMADESIGN_SEC6_CARGO_PROBE_OK/);
+      assert.match(res.stdout, /ALL STAGES PASSED/);
+      assert.match(res.stderr, /no leaks found/);
+    }
+
+    // 6.5 Non-vacuous bootstrap_path() hardening:
+    //     colon-HOME, LF/CR HOME, relative/empty PATH decoys, and LF-tainted PATH.
+    const makeDecoys = (dir, hitsFile, tag, tools) => {
+      fs.mkdirSync(dir, { recursive: true });
+      for (const tool of tools) {
+        writeExecutable(
+          path.join(dir, tool),
+          `#!${REAL_BASH}\n${JSON.stringify(REAL_PRINTF)} '%s_%s\\n' ${JSON.stringify(tag)} ${JSON.stringify(tool)} >> ${JSON.stringify(hitsFile)}\nexit 99\n`,
+        );
+      }
+    };
+
+    const decoyTools = ['cat', 'awk', 'python3', 'readlink', 'basename', 'git', 'gitleaks', 'cargo', 'node', 'bash'];
+
+    // 6.5a Colon-HOME (`<colonDecoyDir>:tail`): both decoy dir and `<colonHome>/.local/bin` etc. exist.
+    makeDecoys(colonDecoyDir, colonHits, 'COLON_DECOY', decoyTools);
+    for (const sub of ['.local/bin', '.cargo/bin', '.vite-plus/bin', '.local/share/mise/shims']) {
+      fs.mkdirSync(path.join(colonHome, sub), { recursive: true });
+    }
+    fs.rmSync(colonHits, { force: true });
+
+    {
+      const helpRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: repoDir,
+        env: baseHostileEnv({ HOME: colonHome }),
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
+      });
+      assert.equal(helpRes.signal, null);
+      assert.equal(helpRes.code, 0, helpRes.stderr);
+      assert.match(helpRes.stdout, /Usage: scripts\/ci-local\.sh/);
+      assert.equal(helpRes.stderr, '');
+      assert.ok(!fs.existsSync(colonHits), '6.5a colon-HOME --help executed decoy');
+
+      clearProbes();
+      const fullRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: repoDir,
+        env: baseHostileEnv({ HOME: colonHome }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(fullRes.signal, null);
+      assert.equal(fullRes.code, 0, `6.5a colon-HOME failed: stdout=${fullRes.stdout}\nstderr=${fullRes.stderr}`);
+      assert.ok(!fs.existsSync(colonHits), '6.5a colon-HOME full run executed decoy');
+      assertProbesRan('6.5a colon-HOME');
+      assert.match(fullRes.stdout, /OMADESIGN_SEC6_CARGO_PROBE_OK/);
+      assert.match(fullRes.stdout, /ALL STAGES PASSED/);
+      assert.match(fullRes.stderr, /no leaks found/);
+    }
+
+    // 6.5b LF (`\n`) and CR (`\r`) HOME: real dirs containing `.local/bin` decoys.
+    makeDecoys(path.join(lfHome, '.local', 'bin'), ctrlHits, 'LF_HOME_DECOY', decoyTools);
+    makeDecoys(path.join(crHome, '.local', 'bin'), ctrlHits, 'CR_HOME_DECOY', decoyTools);
+    fs.rmSync(ctrlHits, { force: true });
+
+    for (const [tag, badHome] of [
+      ['LF', lfHome],
+      ['CR', crHome],
+    ]) {
+      const helpRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: repoDir,
+        env: baseHostileEnv({ HOME: badHome }),
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
+      });
+      assert.equal(helpRes.signal, null);
+      assert.equal(helpRes.code, 0, `6.5b ${tag}-HOME --help failed: ${helpRes.stderr}`);
+      assert.match(helpRes.stdout, /Usage: scripts\/ci-local\.sh/);
+      assert.equal(helpRes.stderr, '');
+      assert.ok(!fs.existsSync(ctrlHits), `6.5b ${tag}-HOME --help executed decoy`);
+
+      const runRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: repoDir,
+        env: baseHostileEnv({ HOME: badHome }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(runRes.signal, null);
+      assert.equal(runRes.code, 1, `6.5b ${tag}-HOME run expected rc=1: ${runRes.stdout}${runRes.stderr}`);
+      assert.equal(runRes.stdout, '');
+      assert.match(runRes.stderr, /ERROR \[ci-local\]: refusing newline in HOME/);
+      assert.ok(!fs.existsSync(ctrlHits), `6.5b ${tag}-HOME run executed decoy`);
+      assert.ok(!fs.existsSync(path.join(badHome, '.cache')), `6.5b ${tag}-HOME must not create .cache`);
+    }
+
+    // 6.5c Relative/empty PATH decoys (`:.:./relbin:relbin:...:` and `PATH="." HOME=""` on --help).
+    makeDecoys(relCwd, relHits, 'REL_CWD_DECOY', decoyTools);
+    makeDecoys(relSub, relHits, 'REL_SUB_DECOY', decoyTools);
+    fs.rmSync(relHits, { force: true });
+
+    {
+      const relPath = `:.:./relbin:relbin:${probeBin}:/usr/bin:/bin:`;
+      const helpRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: relCwd,
+        env: baseHostileEnv({ PATH: relPath }),
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
+      });
+      assert.equal(helpRes.signal, null);
+      assert.equal(helpRes.code, 0, helpRes.stderr);
+      assert.match(helpRes.stdout, /Usage: scripts\/ci-local\.sh/);
+      assert.equal(helpRes.stderr, '');
+      assert.ok(!fs.existsSync(relHits), '6.5c relative-PATH --help executed decoy');
+
+      clearProbes();
+      const fullRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: relCwd,
+        env: baseHostileEnv({ PATH: relPath }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(fullRes.signal, null);
+      assert.equal(fullRes.code, 0, `6.5c relative-PATH failed: stdout=${fullRes.stdout}\nstderr=${fullRes.stderr}`);
+      assert.ok(!fs.existsSync(relHits), '6.5c relative-PATH full run executed decoy');
+      assertProbesRan('6.5c relative-PATH');
+      assert.match(fullRes.stdout, /OMADESIGN_SEC6_CARGO_PROBE_OK/);
+      assert.match(fullRes.stdout, /ALL STAGES PASSED/);
+      assert.match(fullRes.stderr, /no leaks found/);
+
+      // PATH="." + HOME="" must never export PATH="" (which searches CWD '.') before usage/cat.
+      const emptyFallbackRes = await runViaLauncher({
+        mode: 'clean',
+        cwd: relCwd,
+        env: { HOME: '', PATH: '.' },
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
+      });
+      assert.equal(emptyFallbackRes.signal, null);
+      assert.equal(emptyFallbackRes.code, 0, emptyFallbackRes.stderr);
+      assert.match(emptyFallbackRes.stdout, /Usage: scripts\/ci-local\.sh/);
+      assert.equal(emptyFallbackRes.stderr, '');
+      assert.ok(!fs.existsSync(relHits), '6.5c PATH=. HOME="" executed CWD decoy');
+    }
+
+    // 6.5d LF-tainted PATH with an absolute decoy dir BEFORE '\n' (proves pure-Bash colon loop
+    //      drops the tainted entry without admitting absLfDecoyDir or truncating probeBin:/usr/bin:/bin).
+    makeDecoys(absLfDecoyDir, lfPathHits, 'ABS_LF_DECOY', decoyTools);
+    fs.rmSync(lfPathHits, { force: true });
+    {
+      clearProbes();
+      const res = await runViaLauncher({
+        mode: 'clean',
+        cwd: repoDir,
+        env: baseHostileEnv({
+          PATH: `${absLfDecoyDir}\n/injected:${probeBin}:/usr/bin:/bin`,
+          EXPECT_USR_BIN: '1',
+        }),
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+      });
+      assert.equal(res.signal, null);
+      assert.equal(res.code, 0, `6.5d LF-tainted PATH failed: stdout=${res.stdout}\nstderr=${res.stderr}`);
+      assert.ok(!fs.existsSync(lfPathHits), '6.5d LF-tainted PATH executed absolute decoy');
+      assertProbesRan('6.5d LF-tainted PATH');
+      assert.match(res.stdout, /OMADESIGN_SEC6_CARGO_PROBE_OK/);
+      assert.match(res.stdout, /ALL STAGES PASSED/);
+      assert.match(res.stderr, /no leaks found/);
+    }
+
+    // 6.6 Scratch hygiene across tmpDir, homeDir/.cache, and colonHome/.cache.
+    assert.deepEqual(fs.readdirSync(tmpDir), [], `6.6 tmpDir leaked entries: ${fs.readdirSync(tmpDir)}`);
+    const homeCache = path.join(homeDir, '.cache');
+    if (fs.existsSync(homeCache)) {
+      assert.deepEqual(fs.readdirSync(homeCache), [], `6.6 homeDir/.cache leaked entries`);
+    }
+    const colonCache = path.join(colonHome, '.cache');
+    assert.ok(fs.existsSync(colonCache), '6.6 expected colonHome/.cache to be created during fallback');
+    assert.deepEqual(fs.readdirSync(colonCache), [], `6.6 colonHome/.cache leaked entries`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
