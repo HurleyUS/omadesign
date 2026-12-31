@@ -83,7 +83,9 @@ const REAL_STAT = resolveBinary('stat');
 const REAL_TAR = resolveBinary('tar');
 const REAL_PRINTF = resolveBinary('printf');
 const REAL_CAT = resolveBinary('cat');
-const REAL_CHMOD = resolveBinary('chmod');
+const REAL_ENV = resolveBinary('env');
+const REAL_RM = resolveBinary('rm');
+const REAL_SLEEP = resolveBinary('sleep');
 
 function getFsType(dir) {
   try {
@@ -140,6 +142,12 @@ function createStubToolchain(
     includePython = true,
     includeNode = true,
     includeRustc = true,
+    includeCargo = true,
+    includeBash = true,
+    includeSh = true,
+    includeFind = true,
+    includeMktemp = true,
+    includeDirname = true,
     includeEnv = true,
     includeSystemCoreutils = false,
     nodeBinary = REAL_NODE,
@@ -169,20 +177,21 @@ function createStubToolchain(
     : '';
   const envSnippet = envDumpFile
     ? `if [[ "\${1:-}" == "clippy" && "\${2:-}" != "--version" ]]; then
-  env > ${JSON.stringify(envDumpFile)}
+  ${JSON.stringify(REAL_ENV)} > ${JSON.stringify(envDumpFile)}
 fi\n`
     : '';
 
-  writeExecutable(
-    path.join(binDir, 'cargo'),
-    `#!/usr/bin/env bash
+  if (includeCargo) {
+    writeExecutable(
+      path.join(binDir, 'cargo'),
+      `#!${REAL_BASH}
 set -euo pipefail
 ${logSnippet}${envSnippet}case "\${1:-}" in
   --version) echo "cargo 1.90.0-stub" ;;
   metadata) printf '%s\\n' '${metaJson}' ;;
   clippy)
     if [[ " $* " == *" --message-format=json "* ]]; then
-      cat ${JSON.stringify(domainStdoutFile)}
+      ${JSON.stringify(REAL_CAT)} ${JSON.stringify(domainStdoutFile)}
       exit ${Number(domainClippyExitCode)}
     fi
     exit 0
@@ -190,12 +199,13 @@ ${logSnippet}${envSnippet}case "\${1:-}" in
   *) exit 0 ;;
 esac
 `,
-  );
+    );
+  }
 
   if (includeRustc) {
     writeExecutable(
       path.join(binDir, 'rustc'),
-      '#!/usr/bin/env bash\necho "rustc 1.98.0-stub"\n',
+      `#!${REAL_BASH}\necho "rustc 1.98.0-stub"\n`,
     );
   }
 
@@ -219,12 +229,19 @@ esac
   }
   if (!includeGit || includeSystemCoreutils) {
     // Minimal PATH without /usr/bin:/bin: link standard coreutils + bash/sh/find/stat/readlink/etc.
+    const disabledTools = new Set();
+    if (!includeBash) disabledTools.add('bash');
+    if (!includeSh) disabledTools.add('sh');
+    if (!includeFind) disabledTools.add('find');
+    if (!includeMktemp) disabledTools.add('mktemp');
+    if (!includeDirname) disabledTools.add('dirname');
+    if (!includeEnv) disabledTools.add('env');
     for (const tool of [
       'bash', 'sh', 'find', 'mktemp', 'mkdir', 'rm', 'cp', 'mv', 'chmod',
       'dirname', 'basename', 'env', 'awk', 'grep', 'sed', 'tr', 'cat', 'uname',
       'sort', 'tail', 'head', 'ls', 'stat', 'readlink', 'sleep',
     ]) {
-      if (tool === 'env' && !includeEnv) continue;
+      if (disabledTools.has(tool)) continue;
       try {
         const resolved = resolveBinary(tool);
         const dest = path.join(binDir, tool);
@@ -1996,16 +2013,18 @@ test('ci-local.sh pre-set BASH_FUNC_* scrub, Bash 5.3 FD-preserving unset BASH_X
       '  "POSIXLY_CORRECT", "TMOUT", "SHELLOPTS", "BASHOPTS",',
       '  "GLOBIGNORE", "FUNCNEST", "EXECIGNORE", "BASH_COMPAT", "BASH_XTRACEFD", "PS4",',
       '  "TAR_OPTIONS", "UNZIP", "UNZIPOPT", "GZIP", "BZIP", "BZIP2",',
-      '  "XZ_OPT", "XZ_DEFAULTS", "XDG_CURRENT_DESKTOP", "_ci_var",',
+      '  "XZ_OPT", "XZ_DEFAULTS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION", "_ci_var",',
       '  "GIT_DIR", "GIT_WORK_TREE", "GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML",',
       '  "PYTHONPATH", "PYTHONSTARTUP", "OMADESIGN_TAG", "OMA_TEST", "HOST_XDG_TEST",',
       '  "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NPM_CONFIG_REGISTRY", "npm_config_cache", "BUN_INSTALL",',
-      '  "CLIPPY_CONF_DIR", "CLIPPY_DENY_WARNINGS",',
+      '  "CLIPPY_CONF_DIR", "CLIPPY_DENY_WARNINGS", "CLIPPY_OTHER_CRATES",',
       '  "CARGO", "CARGO_ENCODED_RUSTFLAGS", "CARGO_HTTP_PROXY",',
       '  "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTDOCFLAGS",',
       '  "CI_WORK", "CI_TMPDIR", "CLEANUP_DONE", "BASE_TMPDIR", "EMPTY_IGNORE",',
       '  "STRICT", "SKIP_GITLEAKS", "REQUIRE_GITLEAKS", "REPO_DIR",',
-      '  "READLINK_BIN", "PYTHON_BIN", "ENV_BIN", "FIND_BIN", "MKTEMP_BIN", "DIRNAME_BIN", "STAT_BIN",',
+      '  "SCRIPT_SOURCE", "INVOKED_SCRIPT", "SCRIPT_DIR", "INVOKED_DIR",',
+      '  "FIND_PRUNE_ARGS", "FFI_CRATES", "DOMAIN_CRATES", "INKSCAPE_SKIP_TEST", "crate",',
+      '  "READLINK_BIN", "PYTHON_BIN", "PYTHON3_BIN", "ENV_BIN", "FIND_BIN", "MKTEMP_BIN", "DIRNAME_BIN", "STAT_BIN",',
       '  "GIT_BIN", "GITLEAKS_BIN", "BASH_BIN", "SH_BIN", "CARGO_BIN", "RUSTC_BIN", "NODE_BIN",',
       '  "CANON_HOME", "IN_GIT_REPO", "_saved_oma_require_inkscape",',
       '}',
@@ -2129,7 +2148,7 @@ close_stdin = bool(cfg.get("closeStdin", False))
 if mode in ("full", "full_closed_stdin"):
     shadow_names = [
         "set", "unset", "builtin", "command", "compgen", "read", "true", ":",
-        "shopt", "export", "exec", "printf", "exit", "wait", "env", "readlink",
+        "shopt", "export", "exec", "break", "printf", "exit", "wait", "env", "readlink",
         "dirname", "basename", "cd", "umask", "mkdir", "rm", "chmod", "tr", "type",
         "bash", "sh", "git", "python3", "gitleaks", "node", "cargo", "find",
         "mktemp", "stat", "awk", "cat",
@@ -2305,6 +2324,7 @@ sys.exit(proc.returncode)
           :
           shopt -q nocasematch
           exec /bin/false
+          for _bk in 1; do break; done
           exit 42
           gitleaks_rc=0
           gitleaks || gitleaks_rc=$?
@@ -2354,7 +2374,7 @@ sys.exit(proc.returncode)
       const hits = fs.readFileSync(hijackLog, 'utf8').trim().split('\n');
       for (const expectedHit of [
         'HIJACK_set', 'HIJACK_unset', 'HIJACK_builtin', 'HIJACK_command', 'HIJACK_compgen',
-        'HIJACK_:', 'HIJACK_shopt', 'HIJACK_exec', 'HIJACK_exit', 'HIJACK_gitleaks', 'HIJACK_git',
+        'HIJACK_:', 'HIJACK_shopt', 'HIJACK_exec', 'HIJACK_break', 'HIJACK_exit', 'HIJACK_gitleaks', 'HIJACK_git',
         'HIJACK_python3', 'HIJACK_node', 'HIJACK_cargo', 'HIJACK_readlink', 'HIJACK_env',
       ]) {
         assert.ok(hits.includes(expectedHit), `6.0a missing ${expectedHit} in hijack.log: ${hits}`);
@@ -2390,7 +2410,7 @@ sys.exit(proc.returncode)
       }
       const fnLines = new Set(res.stdout.split('\n'));
       for (const expectedFn of [
-        'set', 'read', 'true', ':', 'export', 'exec', 'printf', 'exit', 'wait', 'env',
+        'set', 'read', 'true', ':', 'export', 'exec', 'break', 'printf', 'exit', 'wait', 'env',
         'readlink', 'dirname', 'basename', 'cd', 'umask', 'mkdir', 'rm', 'chmod', 'tr',
         'type', 'bash', 'sh', 'git', 'python3', 'gitleaks', 'node', 'cargo', 'find',
         'mktemp', 'stat', 'awk', 'cat', '-f', '--', '-e', '-v', 'a:b', 'a*b',
@@ -2484,6 +2504,9 @@ sys.exit(proc.returncode)
           OMA_TEST: '1',
           HOST_XDG_TEST: '1',
           XDG_CURRENT_DESKTOP: 'Hyprland',
+          XDG_SESSION_TYPE: 'wayland',
+          DESKTOP_SESSION: 'hyprland',
+          _fleet_ci_fd2_closed: '1',
           CLEANUP_DONE: '1',
           FIND_BIN: '/nonexistent/find',
           ENV_BIN: '/nonexistent/env',
@@ -2861,27 +2884,68 @@ function makeDecoyDir(dir, hitsFile, tag, tools) {
   }
 }
 
-test('ci-local.sh ae7559c follow-on hardening: pre-FD-save shopt, shim deferral, hostile HOME/sym/., FIFO/mise decoys, dynamic env scrub, and double-signal cleanup', { concurrency: 2 }, async (t) => {
+test('ci-local.sh fleet-ci ae172bd1 + BASH_FUNC_break%% rollout hardening: FD-2/EBADF/120, shim/tool decoys, lstat(/sym/.), bash_source_fullpath $0, post-mktemp, env scrub, and two-way signal storm', { concurrency: 2 }, async (t) => {
   await Promise.all([
-    t.test('structural invariants, pre-FD-save varredir_close/bash_source_fullpath, and destructive 2>&- / 1>&- + BASH_XTRACEFD=1|2', async () => {
+    t.test('ae172bd1 structural invariants, BASH_FUNC_break%% closure, Bash 5.3 2>&- true EBADF + exact Python exit codes (no CPython 120), and 1>&- stderr survival', async () => {
       const src = fs.readFileSync(CI_LOCAL, 'utf8');
-      const unsetLine = src.split('\n').find((l) => l.startsWith('unset -f -- ')) || '';
+      const lines = src.split('\n');
+
+      const unsetLine = lines.find((l) => l.startsWith('unset -f -- ')) || '';
       assert.match(unsetLine, /\bexec\b/, `pre-set unset -f must include exec: ${unsetLine}`);
       assert.match(unsetLine, /\s:\s/, `pre-set unset -f must include ':' : ${unsetLine}`);
+      assert.match(unsetLine, /\bbreak\b/, `pre-set unset -f must include break: ${unsetLine}`);
 
-      const setLine = src.split('\n').find((l) => l.startsWith('set +o posix')) || '';
+      const setLine = lines.find((l) => l.startsWith('set +o posix')) || '';
       for (const opt of ['+o errexit', '+o nounset', '+o pipefail']) {
         assert.ok(setLine.includes(opt), `pre-set set +o missing ${opt}: ${setLine}`);
       }
 
-      const preUnsetVLine = src.split('\n').find((l) => l.startsWith('builtin unset -v -- POSIXLY_CORRECT')) || '';
-      for (const v of ['GLOBIGNORE', 'FUNCNEST', 'EXECIGNORE']) {
+      const preUnsetVLine = lines.find((l) => l.startsWith('builtin unset -v -- POSIXLY_CORRECT')) || '';
+      for (const v of [
+        'GLOBIGNORE', 'FUNCNEST', 'EXECIGNORE',
+        '_fleet_ci_fd0', '_fleet_ci_fd1', '_fleet_ci_fd2', '_fleet_ci_fd2_closed',
+        '_fleet_ci_fn', '_fleet_ci_env', '_fleet_ci_env_bin',
+      ]) {
         assert.ok(preUnsetVLine.includes(v), `pre-set unset -v missing ${v}: ${preUnsetVLine}`);
       }
 
+      const unsetFIdx = src.indexOf('unset -f -- ');
+      const setOIdx = src.indexOf('set +o posix');
+      const preUnsetVIdx = src.indexOf('builtin unset -v -- POSIXLY_CORRECT');
       const shoptIdx = src.indexOf('builtin shopt -u ');
+      const fd2InitIdx = src.indexOf('_fleet_ci_fd2_closed=0');
+      const fdinfoIdx = src.indexOf('/proc/self/fdinfo/2');
       const xtraceIdx = src.indexOf('if [[ -n "${BASH_XTRACEFD+x}" ]]');
-      assert.ok(shoptIdx > 0 && xtraceIdx > shoptIdx, 'builtin shopt -u must strictly precede BASH_XTRACEFD FD save/restore');
+      const envCheckIdx = src.indexOf('_fleet_ci_env_bin=""');
+      const envDoneIdx = src.indexOf('done < <("$_fleet_ci_env_bin" -0)');
+      const envWaitIdx = src.indexOf('builtin wait "$!"', envDoneIdx);
+      const execCloseIdx = src.indexOf('if (( _fleet_ci_fd2_closed == 1 )); then\n  exec 2>&-\nfi');
+      const startupEndIdx = src.indexOf('builtin unset -v -- _fleet_ci_env _fleet_ci_env_bin _fleet_ci_fn _fleet_ci_fd2_closed');
+
+      const orderedIndices = [
+        ['unset -f', unsetFIdx],
+        ['set +o', setOIdx],
+        ['pre-unset -v', preUnsetVIdx],
+        ['shopt -u', shoptIdx],
+        ['_fleet_ci_fd2_closed=0', fd2InitIdx],
+        ['/proc/self/fdinfo/2', fdinfoIdx],
+        ['BASH_XTRACEFD', xtraceIdx],
+        ['env -0 init', envCheckIdx],
+        ['env -0 done', envDoneIdx],
+        ['env -0 wait', envWaitIdx],
+        ['exec 2>&-', execCloseIdx],
+        ['startup end unset', startupEndIdx],
+      ];
+      for (let i = 0; i < orderedIndices.length; i++) {
+        assert.ok(orderedIndices[i][1] > 0, `Missing startup block: ${orderedIndices[i][0]}`);
+        if (i > 0) {
+          assert.ok(
+            orderedIndices[i][1] > orderedIndices[i - 1][1],
+            `Startup ordering violated: ${orderedIndices[i - 1][0]} must precede ${orderedIndices[i][0]}`,
+          );
+        }
+      }
+
       const shoptLine = src.slice(shoptIdx, src.indexOf('\n', shoptIdx));
       for (const opt of [
         'cdable_vars', 'assoc_expand_once', 'array_expand_once',
@@ -2891,8 +2955,23 @@ test('ci-local.sh ae7559c follow-on hardening: pre-FD-save shopt, shim deferral,
         assert.ok(shoptLine.includes(opt), `pre-FD-save shopt -u missing ${opt}: ${shoptLine}`);
       }
 
+      const fd2DetectBlock = src.slice(fd2InitIdx, xtraceIdx);
+      assert.ok(fd2DetectBlock.includes('(8#"$_fleet_ci_env" & 3) == 0'), 'fdinfo/2 check must test O_RDONLY (flags & 3 == 0)');
+      assert.ok(fd2DetectBlock.includes('builtin break'), 'fdinfo/2 loop must use builtin break');
+      assert.doesNotMatch(fd2DetectBlock, /(^|[^a-zA-Z0-9_])(?<!builtin )break\b/m, 'fdinfo/2 loop must contain zero bare break');
+
+      const fd2ProbeLines = lines.filter((l) => l.includes('9>&2'));
+      assert.equal(fd2ProbeLines.length, 2, `Expected exactly 2 9>&2 probes, got ${fd2ProbeLines.length}`);
+      for (const pl of fd2ProbeLines) {
+        assert.ok(!pl.includes('2>/dev/null'), `9>&2 probe must never redirect 2>/dev/null: ${pl}`);
+      }
+
       const xtraceBlock = src.slice(xtraceIdx, src.indexOf('\nfi\n', xtraceIdx) + 4);
-      for (const token of ['9<&0', '9>&1', '9>&2', 'exec {_fleet_ci_fd0}<&0', 'exec {_fleet_ci_fd1}>&1', 'exec {_fleet_ci_fd2}>&2']) {
+      for (const token of [
+        '9<&0', '9>&1', '9>&2',
+        'if (( _fleet_ci_fd2_closed == 0 )) && { builtin true 9>&2; }; then exec {_fleet_ci_fd2}>&2; fi',
+        'exec {_fleet_ci_fd0}<&0', 'exec {_fleet_ci_fd1}>&1', 'exec {_fleet_ci_fd2}>&2',
+      ]) {
         assert.ok(xtraceBlock.includes(token), `BASH_XTRACEFD block missing ${token}`);
       }
       assert.ok(!xtraceBlock.includes('builtin exec'), 'BASH_XTRACEFD block must use plain exec, never builtin exec');
@@ -2902,12 +2981,74 @@ test('ci-local.sh ae7559c follow-on hardening: pre-FD-save shopt, shim deferral,
       const compgenTail = src.slice(compgenIdx, compgenIdx + 160);
       assert.match(compgenTail, /builtin wait "\$!"/, 'compgen -A function must be reaped with builtin wait "$!"');
 
-      const envCheckIdx = src.indexOf('_fleet_ci_env_bin=""');
-      assert.ok(envCheckIdx > 0);
-      const envCheckBlock = src.slice(envCheckIdx, envCheckIdx + 950);
-      for (const token of ['/usr/bin/env', '/bin/env', 'builtin type -P -- env', 'builtin wait "$!"']) {
+      const envCheckBlock = src.slice(envCheckIdx, startupEndIdx);
+      for (const token of [
+        '/usr/bin/env', '/bin/env', 'builtin type -P -- env', 'builtin wait "$!"',
+        '>&2 || builtin true', 'exec 2>&-',
+      ]) {
         assert.ok(envCheckBlock.includes(token), `residual BASH_FUNC_* env check missing ${token}`);
       }
+
+      // Extract shell-only lines (outside heredocs) and PY heredocs for strict structural audits.
+      const shellLinesAfterStartup = [];
+      const pyHeredocs = [];
+      let inHeredocEnd = null;
+      let curPy = null;
+      const startupEndLineIdx = src.slice(0, startupEndIdx).split('\n').length;
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        if (inHeredocEnd !== null) {
+          if (ln === inHeredocEnd) {
+            if (curPy !== null) {
+              pyHeredocs.push(curPy.join('\n'));
+              curPy = null;
+            }
+            inHeredocEnd = null;
+          } else if (curPy !== null) {
+            curPy.push(ln);
+          }
+          continue;
+        }
+        const hdMatch = ln.match(/<<'([A-Z_]+)'\s*$/);
+        if (hdMatch) {
+          inHeredocEnd = hdMatch[1];
+          if (hdMatch[1] === 'PY') curPy = [];
+        }
+        if (i >= startupEndLineIdx) {
+          shellLinesAfterStartup.push({ lineNo: i + 1, text: ln });
+        }
+        // Check EVERY shell >&2 line (excluding comments, 2>&1, 9>&2, and FD-save exec redirections)
+        const trimmed = ln.trim();
+        if (!trimmed.startsWith('#') && /(^|[^0-9])>&2(\s|$)/.test(trimmed)) {
+          assert.ok(
+            trimmed.includes('|| true') || trimmed.includes('|| builtin true'),
+            `Line ${i + 1} has unguarded >&2 diagnostic: ${trimmed}`,
+          );
+        }
+      }
+
+      // Zero post-startup process substitutions (<( or >() anywhere in shell lines
+      for (const { lineNo, text } of shellLinesAfterStartup) {
+        const trimmed = text.trim();
+        if (trimmed.startsWith('#')) continue;
+        assert.doesNotMatch(trimmed, /[<>]\(/, `Post-startup process substitution at line ${lineNo}: ${trimmed}`);
+      }
+
+      // Every inline Python heredoc must use direct os.write(sys.stderr.fileno(), ...) and zero sys.stderr.write
+      assert.ok(pyHeredocs.length >= 2, `Expected >=2 PY heredocs, found ${pyHeredocs.length}`);
+      for (let idx = 0; idx < pyHeredocs.length; idx++) {
+        const py = pyHeredocs[idx];
+        assert.ok(py.includes('os.write(') && py.includes('sys.stderr.fileno()'), `PY heredoc #${idx + 1} missing direct os.write(sys.stderr.fileno(), ...)`);
+        assert.ok(!py.includes('sys.stderr.write'), `PY heredoc #${idx + 1} must not call sys.stderr.write`);
+        assert.ok(!py.includes('file=sys.stderr'), `PY heredoc #${idx + 1} must not use file=sys.stderr`);
+      }
+
+      // is_valid_nonshim_bin dot/dotdot check, INVOKED_SCRIPT $0 guard, direct-child _mk_dir checks, hoisted bootstrap_path
+      assert.ok(src.includes('[[ "${p_norm}/" != *"/./"* && "${p_norm}/" != *"/../"* ]] || return 1'), 'is_valid_nonshim_bin missing /./ and /../ guard');
+      assert.ok(src.includes('INVOKED_SCRIPT="${0:-}"'), 'missing INVOKED_SCRIPT $0 guard');
+      assert.ok(src.includes('[[ "$INVOKED_DIR" == "$SCRIPT_DIR" ]]'), 'missing INVOKED_DIR == SCRIPT_DIR guard');
+      assert.ok(src.includes('!= "$cache_canon/omadesign-ci-tmp."?*'), 'missing direct-child post-mktemp check for CI_TMPDIR');
+      assert.ok(src.includes('!= "$BASE_TMPDIR/omadesign-ci-work."?*'), 'missing direct-child post-mktemp check for CI_WORK');
 
       const bootCallIdx = src.indexOf('\nbootstrap_path\n');
       const cliLoopIdx = src.indexOf('while (( $# > 0 )); do');
@@ -2921,9 +3062,88 @@ test('ci-local.sh ae7559c follow-on hardening: pre-FD-save shopt, shim deferral,
       const doneIdx = cleanupBody.indexOf('CLEANUP_DONE=1');
       assert.ok(trapIdx > 0 && setPlusEIdx > 0 && doneIdx > trapIdx && doneIdx > setPlusEIdx,
         'cleanup() must mask trap INT/TERM/HUP and set +e strictly before CLEANUP_DONE=1');
+      const onSigIdx = src.indexOf('on_signal() {');
+      assert.ok(onSigIdx > 0);
+      const onSigBody = src.slice(onSigIdx, onSigIdx + 220);
+      assert.ok(onSigBody.includes("trap '' INT TERM HUP") && onSigBody.includes('set +e'), 'on_signal() must mask signals and set +e');
+      assert.ok(src.includes('"${FIND_BIN:-/usr/bin/find}" "$d"'), 'safe_rm_dir() must use "${FIND_BIN:-/usr/bin/find}"');
+      assert.doesNotMatch(src, /\btrap\s+-\s+.*\b(INT|TERM|HUP)\b/, 'must never reset INT/TERM/HUP traps with trap -');
 
-      // Behavioral Bash >= 5.3 positive controls + destructive 2>&- and 1>&- paired with BASH_XTRACEFD=1|2
+      // Behavioral tests: BASH_FUNC_break%% hijack + Bash 5.3 positive controls + true EBADF FD-2 probes + exact exit codes (never 120) + 1>&-
       await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
+        const emptyHome = path.join(root, 'empty-home');
+        fs.mkdirSync(emptyHome, { recursive: true });
+
+        // 1) BASH_FUNC_break%% hijack positive control + hardened ci-local.sh (open FD 2 & 2>&-)
+        const breakHit = path.join(root, 'break.hit');
+        const breakProbe = path.join(root, 'unhardened-break-probe.sh');
+        writeExecutable(
+          breakProbe,
+          `#!${REAL_BASH}
+POSIXLY_CORRECT=1
+unset -f -- unset builtin command compgen read set true : shopt export exec 2>/dev/null || :
+set +o posix +o errexit +o nounset +o pipefail
+while IFS=$' \\t' builtin read -r a b c; do
+  if [[ "$a" == "flags:" ]]; then
+    break
+  fi
+done < /proc/self/fdinfo/2
+`,
+        );
+        fs.rmSync(breakHit, { force: true });
+        const breakCtrl = await runGuarded({
+          cmd: [REAL_BASH, '--', breakProbe],
+          cwd: root,
+          env: {
+            PATH: '/usr/bin:/bin',
+            'BASH_FUNC_break%%': `() { ${REAL_PRINTF} 'BREAK_HIJACKED\\n' >> '${breakHit}'; }`,
+          },
+        });
+        assert.equal(breakCtrl.timedOut, false);
+        assert.ok(fs.existsSync(breakHit) && fs.readFileSync(breakHit, 'utf8').includes('BREAK_HIJACKED'),
+          'Positive control expected bare break in /proc/self/fdinfo/2 loop to be hijacked by BASH_FUNC_break%%');
+
+        for (const closeFds of [[], [2]]) {
+          fs.rmSync(breakHit, { force: true });
+          const helpBreak = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
+            cwd: repoDir,
+            env: {
+              HOME: emptyHome,
+              PATH: '/usr/bin:/bin',
+              LANG: 'C.UTF-8',
+              LC_ALL: 'C.UTF-8',
+              'BASH_FUNC_break%%': `() { ${REAL_PRINTF} 'BREAK_HIJACKED\\n' >> '${breakHit}'; }`,
+            },
+            closeFds,
+          });
+          assert.equal(helpBreak.timedOut, false);
+          assert.equal(helpBreak.code, 0, `BASH_FUNC_break%% --help (close=${closeFds}) failed: ${helpBreak.stderr}`);
+          assert.ok(!fs.existsSync(breakHit), `ci-local.sh --help (close=${closeFds}) executed BASH_FUNC_break%%!`);
+
+          fs.rmSync(breakHit, { force: true });
+          const fullBreak = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: buildCleanEnv({
+              homeDir,
+              tmpDir,
+              binDir,
+              repoDir,
+              extra: {
+                'BASH_FUNC_break%%': `() { ${REAL_PRINTF} 'BREAK_HIJACKED\\n' >> '${breakHit}'; }`,
+              },
+            }),
+            closeFds,
+            timeoutMs: 25000,
+          });
+          assert.equal(fullBreak.timedOut, false);
+          assert.equal(fullBreak.code, 0, `BASH_FUNC_break%% full run (close=${closeFds}) failed: ${fullBreak.stdout}\n${fullBreak.stderr}`);
+          assert.ok(!fs.existsSync(breakHit), `ci-local.sh full run (close=${closeFds}) executed BASH_FUNC_break%%!`);
+          assert.match(fullBreak.stdout, /ALL STAGES PASSED/);
+        }
+
+        // 2) Bash >= 5.3 positive controls (varredir_close/bash_source_fullpath, bare unset BASH_XTRACEFD, and unhardened 2>&- FD-2 leak)
         const verOut = execFileSync(REAL_BASH, ['-c', 'printf "%s.%s\\n" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], {
           encoding: 'utf8',
           env: { PATH: '/usr/bin:/bin' },
@@ -2956,21 +3176,48 @@ test('ci-local.sh ae7559c follow-on hardening: pre-FD-save shopt, shim deferral,
           });
           assert.notEqual(drop2.code, 0);
           assert.equal(drop2.stderr, '');
+
+          // Positive control: unhardened Bash 5.3 script with procsub under 2>&- leaves FD 2 OPEN (O_RDONLY script or pipe:)
+          const leakScript = path.join(root, 'unhardened-fd2-leak.sh');
+          writeExecutable(
+            leakScript,
+            `#!${REAL_BASH}
+while IFS= read -r _x; do :; done < <(printf 'ok\\n')
+${JSON.stringify(REAL_PYTHON3)} -I -B -c '
+import fcntl, os
+fcntl.fcntl(2, fcntl.F_GETFD)
+print("FD2_LEAKED:" + os.readlink("/proc/self/fd/2"))
+'
+`,
+          );
+          const leakCtrl = await runGuarded({
+            cmd: [REAL_BASH, '--', leakScript],
+            cwd: root,
+            env: { PATH: '/usr/bin:/bin' },
+            closeFds: [2],
+          });
+          assert.equal(leakCtrl.code, 0, `Bash 5.3 unhardened 2>&- leak control failed: ${leakCtrl.stdout}`);
+          assert.match(leakCtrl.stdout, /FD2_LEAKED:/, 'Expected Bash 5.3 unhardened script+procsub under 2>&- to leave FD 2 open');
         }
 
-        // Closed FD 2 (2>&-) + BASH_XTRACEFD=1|2 + hostile SHELLOPTS/BASHOPTS: --help keeps FD 2 closed & leaks zero FDs
-        const catBin = path.join(root, 'cat-fd2-bin');
-        const catRan = path.join(root, 'cat-fd2.ran');
-        fs.mkdirSync(catBin, { recursive: true });
+        // 3) Direct #!python3 probes (NO intermediate bash wrapper) proving TRUE closed EBADF FD 2 + failed readlink + clean FDs 3..1023
+        const catPyBin = path.join(root, 'cat-py-fd2-bin');
+        const catPyRan = path.join(root, 'cat-py-fd2.ran');
+        fs.mkdirSync(catPyBin, { recursive: true });
         writeExecutable(
-          path.join(catBin, 'cat'),
-          `#!${REAL_BASH}
-set -euo pipefail
-${JSON.stringify(REAL_PYTHON3)} -I -B -c '
+          path.join(catPyBin, 'cat'),
+          `#!${REAL_PYTHON3}
 import fcntl, os, sys
+if sys.stderr is not None:
+    sys.exit(91)
 try:
-    os.write(2, b"x")
+    fcntl.fcntl(2, fcntl.F_GETFD)
     sys.exit(92)
+except OSError:
+    pass
+try:
+    os.readlink("/proc/self/fd/2")
+    sys.exit(94)
 except OSError:
     pass
 for fd in range(3, 1024):
@@ -2979,20 +3226,20 @@ for fd in range(3, 1024):
         sys.exit(93)
     except OSError:
         pass
-'
-: > ${JSON.stringify(catRan)}
-exec ${JSON.stringify(REAL_CAT)} "$@"
+with open(${JSON.stringify(catPyRan)}, "wb"):
+    pass
+os.execv(${JSON.stringify(REAL_CAT)}, [${JSON.stringify(REAL_CAT)}] + sys.argv[1:])
 `,
         );
 
         for (const xfd of ['1', '2']) {
-          fs.rmSync(catRan, { force: true });
+          fs.rmSync(catPyRan, { force: true });
           const helpRes = await runGuarded({
             cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
             cwd: repoDir,
             env: {
-              HOME: homeDir,
-              PATH: `${catBin}:/usr/bin:/bin`,
+              HOME: emptyHome,
+              PATH: `${catPyBin}:/usr/bin:/bin`,
               LANG: 'C.UTF-8',
               LC_ALL: 'C.UTF-8',
               SHELLOPTS: 'errexit:nounset:pipefail:allexport:noclobber:noglob',
@@ -3003,63 +3250,215 @@ exec ${JSON.stringify(REAL_CAT)} "$@"
           });
           assert.equal(helpRes.timedOut, false);
           assert.equal(helpRes.code, 0, `2>&- xfd=${xfd} --help failed: ${helpRes.stdout}`);
-          assert.ok(fs.existsSync(catRan), `2>&- xfd=${xfd} cat FD-2 probe did not run`);
+          assert.ok(fs.existsSync(catPyRan), `2>&- xfd=${xfd} direct #!python3 cat FD-2 probe did not run`);
           assert.match(helpRes.stdout, /Usage: scripts\/ci-local\.sh/);
         }
 
-        // Full run under 2>&- + BASH_XTRACEFD=1 keeps FD 2 closed & leaks zero FDs in child stage
-        const fd2CargoBin = path.join(root, 'fd2-cargo-bin');
-        const fd2ProbeRan = path.join(root, 'fd2-cargo.ran');
-        createStubToolchain(fd2CargoBin, { includeInkscape: true });
-        const origCargo = fs.readFileSync(path.join(fd2CargoBin, 'cargo'), 'utf8');
+        // Direct #!python3 cargo probe on full CI run under 2>&- + BOTH BASH_XTRACEFD=1 and BASH_XTRACEFD=2
+        const cargoPyBin = path.join(root, 'cargo-py-fd2-bin');
+        const cargoPyLog = path.join(root, 'cargo-py-fd2.log');
+        createStubToolchain(cargoPyBin, { includeInkscape: true, includeCargo: false });
+        const metaJsonStr = JSON.stringify({
+          workspace_members: WORKSPACE_CRATES.map((n) => `${n} 0.6.10 (path+file:///repo)`),
+          packages: WORKSPACE_CRATES.map((n) => ({ name: n, id: `${n} 0.6.10 (path+file:///repo)` })),
+        });
         writeExecutable(
-          path.join(fd2CargoBin, 'cargo'),
-          origCargo.replace(
-            '  *) exit 0 ;;',
-            `  test)
-    ${JSON.stringify(REAL_PYTHON3)} -I -B -c '
+          path.join(cargoPyBin, 'cargo'),
+          `#!${REAL_PYTHON3}
 import fcntl, os, sys
-try:
-    os.write(2, b"x")
-    sys.exit(92)
-except OSError:
-    pass
+a1 = sys.argv[1] if len(sys.argv) > 1 else ""
+a2 = sys.argv[2] if len(sys.argv) > 2 else ""
+if a1 == "--version":
+    try:
+        os.write(2, b"x")
+        sys.exit(95)
+    except OSError:
+        pass
+    with open(${JSON.stringify(cargoPyLog)}, "a", encoding="utf-8") as lf:
+        lf.write(f"{a1}\\n")
+elif a2 != "--version":
+    if sys.stderr is not None:
+        sys.exit(91)
+    try:
+        fcntl.fcntl(2, fcntl.F_GETFD)
+        sys.exit(92)
+    except OSError:
+        pass
+    try:
+        os.readlink("/proc/self/fd/2")
+        sys.exit(94)
+    except OSError:
+        pass
+    with open(${JSON.stringify(cargoPyLog)}, "a", encoding="utf-8") as lf:
+        lf.write(f"{a1}\\n")
 for fd in range(3, 1024):
     try:
         fcntl.fcntl(fd, fcntl.F_GETFD)
         sys.exit(93)
     except OSError:
         pass
-'
-    : > ${JSON.stringify(fd2ProbeRan)}
-    exit 0
-    ;;
-  *) exit 0 ;;`,
-          ),
+if a1 == "--version":
+    print("cargo 1.90.0-pyprobe")
+elif a1 == "clippy" and a2 == "--version":
+    print("clippy 0.1.90-pyprobe")
+elif a1 == "metadata":
+    print(${JSON.stringify(metaJsonStr)})
+elif a1 == "clippy" and "--message-format=json" in sys.argv[2:]:
+    print('{"reason":"build-finished","success":true}')
+sys.exit(0)
+`,
         );
-        const fullFd2 = await runGuarded({
-          cmd: [REAL_BASH, '--', CI_LOCAL],
-          cwd: repoDir,
-          env: buildCleanEnv({
-            homeDir,
-            tmpDir,
-            binDir: fd2CargoBin,
-            repoDir,
-            extra: {
-              SHELLOPTS: 'errexit:nounset:pipefail:allexport:noclobber:noglob',
-              BASHOPTS: 'varredir_close:bash_source_fullpath',
-              BASH_XTRACEFD: '1',
-            },
-          }),
-          closeFds: [2],
-          timeoutMs: 25000,
-        });
-        assert.equal(fullFd2.timedOut, false);
-        assert.equal(fullFd2.code, 0, `2>&- full run failed: ${fullFd2.stdout}`);
-        assert.ok(fs.existsSync(fd2ProbeRan), '2>&- full run child FD-2 probe did not run');
-        assert.match(fullFd2.stdout, /ALL STAGES PASSED/);
 
-        // Closed FD 1 (1>&-) + BASH_XTRACEFD=2|1: fail-closed stderr survives cleanly with zero FD error noise
+        for (const xfd of ['1', '2']) {
+          fs.rmSync(cargoPyLog, { force: true });
+          const fullFd2 = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: buildCleanEnv({
+              homeDir,
+              tmpDir,
+              binDir: cargoPyBin,
+              repoDir,
+              extra: {
+                SHELLOPTS: 'errexit:nounset:pipefail:allexport:noclobber:noglob',
+                BASHOPTS: 'varredir_close:bash_source_fullpath',
+                BASH_XTRACEFD: xfd,
+              },
+            }),
+            closeFds: [2],
+            timeoutMs: 25000,
+          });
+          assert.equal(fullFd2.timedOut, false);
+          assert.equal(fullFd2.code, 0, `2>&- xfd=${xfd} full run failed: ${fullFd2.stdout}`);
+          assert.match(fullFd2.stdout, /ALL STAGES PASSED/);
+          const seenCmds = new Set(fs.readFileSync(cargoPyLog, 'utf8').trim().split('\n').filter(Boolean));
+          for (const expectedCmd of ['--version', 'metadata', 'clippy', 'test']) {
+            assert.ok(seenCmds.has(expectedCmd), `2>&- xfd=${xfd} cargo FD-2 probe missing '${expectedCmd}': ${[...seenCmds]}`);
+          }
+          assert.deepEqual(fs.readdirSync(tmpDir), [], `2>&- xfd=${xfd} leaked tmpDir entries`);
+        }
+
+        // 4) Closed FD 2 (2>&-) + SHELLOPTS=errexit exact exit-code preservation (never CPython 120!)
+        {
+          const bogusRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL, '--bogus-flag'],
+            cwd: repoDir,
+            env: buildCleanEnv({ homeDir: emptyHome, tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+            closeFds: [2],
+          });
+          assert.equal(bogusRes.code, 2, `2>&- --bogus-flag expected die_usage rc=2, got ${bogusRes.code}`);
+
+          const conflictRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL, '--strict', '--skip-gitleaks'],
+            cwd: repoDir,
+            env: buildCleanEnv({ homeDir: emptyHome, tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+            closeFds: [2],
+          });
+          assert.equal(conflictRes.code, 1, `2>&- --strict --skip-gitleaks expected die rc=1, got ${conflictRes.code}`);
+
+          const rootHomeRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: buildCleanEnv({ homeDir: '/', tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+            closeFds: [2],
+          });
+          assert.equal(rootHomeRes.code, 1, `2>&- HOME=/ validate_dir_py expected rc=1 (not CPython 120!), got ${rootHomeRes.code}`);
+
+          const roCacheHome = path.join(root, 'ro-cache-home');
+          fs.mkdirSync(path.join(roCacheHome, '.cache'), { recursive: true, mode: 0o700 });
+          fs.chmodSync(path.join(roCacheHome, '.cache'), 0o500);
+          try {
+            const roCacheRes = await runGuarded({
+              cmd: [REAL_BASH, '--', CI_LOCAL],
+              cwd: repoDir,
+              env: buildCleanEnv({ homeDir: roCacheHome, tmpDir: undefined, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+              closeFds: [2],
+            });
+            assert.equal(roCacheRes.code, 1, `2>&- 0500 HOME/.cache validate_dir_py expected rc=1 (not CPython 120!), got ${roCacheRes.code}`);
+          } finally {
+            fs.chmodSync(path.join(roCacheHome, '.cache'), 0o700);
+          }
+
+          const nestedDir = path.join(repoDir, 'fd2_nested_ov');
+          fs.mkdirSync(nestedDir, { recursive: true });
+          fs.writeFileSync(path.join(nestedDir, '.gitleaks.toml'), '[allowlist]\n');
+          try {
+            const nestedRes = await runGuarded({
+              cmd: [REAL_BASH, '--', CI_LOCAL],
+              cwd: repoDir,
+              env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+              closeFds: [2],
+            });
+            assert.equal(nestedRes.code, 1, `2>&- nested .gitleaks.toml expected rc=1, got ${nestedRes.code}`);
+            assert.match(nestedRes.stdout, /=== \[ci-local\] gitleaks override preflight ===/);
+          } finally {
+            fs.rmSync(nestedDir, { recursive: true, force: true });
+          }
+
+          const stagedIgn = path.join(repoDir, '.gitleaksignore');
+          fs.writeFileSync(stagedIgn, 'fake:fp:1\n');
+          await gitCmd(repoDir, 'add', '-f', '.gitleaksignore');
+          fs.unlinkSync(stagedIgn);
+          try {
+            const stagedRes = await runGuarded({
+              cmd: [REAL_BASH, '--', CI_LOCAL],
+              cwd: repoDir,
+              env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+              closeFds: [2],
+            });
+            assert.equal(stagedRes.code, 1, `2>&- staged-only .gitleaksignore expected rc=1, got ${stagedRes.code}`);
+            assert.match(stagedRes.stdout, /=== \[ci-local\] gitleaks override preflight ===/);
+          } finally {
+            await gitCmd(repoDir, 'rm', '-qf', '--cached', '.gitleaksignore');
+          }
+
+          const fd2FifoDir = path.join(repoDir, 'src');
+          const fd2Fifo = path.join(fd2FifoDir, 'fd2-stage6.fifo');
+          fs.mkdirSync(fd2FifoDir, { recursive: true });
+          await execFile(REAL_MKFIFO, ['-m', '0600', fd2Fifo]);
+          try {
+            const fifoRes = await runGuarded({
+              cmd: [REAL_BASH, '--', CI_LOCAL],
+              cwd: repoDir,
+              env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+              closeFds: [2],
+              timeoutMs: 25000,
+            });
+            assert.equal(fifoRes.timedOut, false, '2>&- copy_for_scan_batch FIFO hung!');
+            assert.equal(fifoRes.code, 1, `2>&- copy_for_scan_batch FIFO expected rc=1 (not CPython 120!), got ${fifoRes.code}`);
+            assert.match(fifoRes.stdout, /=== \[ci-local\] gitleaks secret scan ===/);
+            assert.deepEqual(fs.readdirSync(tmpDir), [], '2>&- copy_for_scan_batch FIFO leaked tmpDir');
+          } finally {
+            fs.rmSync(fd2FifoDir, { recursive: true, force: true });
+          }
+
+          const skipWarnRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL, '--skip-gitleaks'],
+            cwd: repoDir,
+            env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir, extra: { SHELLOPTS: 'errexit' } }),
+            closeFds: [2],
+            timeoutMs: 25000,
+          });
+          assert.equal(skipWarnRes.code, 0, `2>&- --skip-gitleaks warn() under SHELLOPTS=errexit expected rc=0, got ${skipWarnRes.code}: ${skipWarnRes.stdout}`);
+          assert.match(skipWarnRes.stdout, /ALL STAGES PASSED/);
+          assert.deepEqual(fs.readdirSync(tmpDir), [], '2>&- --skip-gitleaks leaked tmpDir');
+
+          const smuggleFd2Res = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: buildCleanEnv({
+              homeDir: emptyHome,
+              tmpDir,
+              binDir,
+              repoDir,
+              extra: { SHELLOPTS: 'errexit', POSIXLY_CORRECT: '1', 'BASH_FUNC_my-cmd%%': '() { exit 0; }' },
+            }),
+            closeFds: [2],
+          });
+          assert.equal(smuggleFd2Res.code, 1, `2>&- smuggling expected rc=1, got ${smuggleFd2Res.code}`);
+        }
+
+        // 5) Closed FD 1 (1>&-) + BASH_XTRACEFD=2|1: fail-closed stderr survives cleanly with zero FD error noise for BOTH xfd=1 and xfd=2
         for (const xfd of ['2', '1']) {
           const strictRes = await runGuarded({
             cmd: [REAL_BASH, '--', CI_LOCAL, '--strict', '--skip-gitleaks'],
@@ -3080,9 +3479,7 @@ for fd in range(3, 1024):
           assert.equal(strictRes.timedOut, false);
           assert.equal(strictRes.code, 1, `1>&- xfd=${xfd} expected rc=1: ${strictRes.stderr}`);
           assert.match(strictRes.stderr, /ERROR \[ci-local\]: Refusing --skip-gitleaks/);
-          if (xfd === '2') {
-            assert.doesNotMatch(strictRes.stderr, /bad file descriptor|ambiguous redirect|invalid file descriptor/i);
-          }
+          assert.doesNotMatch(strictRes.stderr, /bad file descriptor|ambiguous redirect|invalid file descriptor/i);
 
           const smuggleRes = await runGuarded({
             cmd: [REAL_BASH, '--', CI_LOCAL],
@@ -3093,6 +3490,8 @@ for fd in range(3, 1024):
               binDir,
               repoDir,
               extra: {
+                SHELLOPTS: 'errexit:nounset:pipefail:allexport:noclobber:noglob',
+                BASHOPTS: 'varredir_close:bash_source_fullpath',
                 POSIXLY_CORRECT: '1',
                 'BASH_FUNC_my-cmd%%': '() { return 0; }',
                 BASH_XTRACEFD: xfd,
@@ -3106,14 +3505,12 @@ for fd in range(3, 1024):
             smuggleRes.stderr,
             /ERROR \[ci-local\]: refusing residual BASH_FUNC_\* environment variable: BASH_FUNC_my-cmd%%/,
           );
-          if (xfd === '2') {
-            assert.doesNotMatch(smuggleRes.stderr, /bad file descriptor|ambiguous redirect|invalid file descriptor/i);
-          }
+          assert.doesNotMatch(smuggleRes.stderr, /bad file descriptor|ambiguous redirect|invalid file descriptor/i);
         }
       });
     }),
 
-    t.test('//-collapse shims, home_deferred_shims, hostile/unset/trailing-slash HOME, PATH fallback, and lstat(/sym/.) closure', async () => {
+    t.test('//-collapse shims, home_deferred_shims, hostile/unset/trailing-slash HOME, PATH fallback, lstat(/sym/.) incl. git_top, bash_source_fullpath $0, and hostile mktemp', async () => {
       await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
         const pathDump = path.join(root, 'child-path.txt');
         const dumpBin = path.join(root, 'dump-bin');
@@ -3304,6 +3701,14 @@ for fd in range(3, 1024):
           assert.equal(badTmpRes.code, 1, `TMPDIR sym${suffix} should fail closed`);
           assert.match(badTmpRes.stderr, /refusing '\.' component in TMPDIR/);
 
+          const badHomeSetTmpRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: buildCleanEnv({ homeDir: `${badHomeSym}${suffix}`, tmpDir, binDir, repoDir }),
+          });
+          assert.equal(badHomeSetTmpRes.code, 1, `HOME sym${suffix} with TMPDIR set should fail closed`);
+          assert.match(badHomeSetTmpRes.stderr, /refusing '\.' component in HOME/);
+
           const badRepoRes = await runGuarded({
             cmd: [REAL_BASH, '--', CI_LOCAL],
             cwd: root,
@@ -3363,50 +3768,187 @@ for fd in range(3, 1024):
           assert.match(pRes.stdout, /Usage: scripts\/ci-local\.sh/);
         }
         assert.ok(!fs.existsSync(relHits), 'relative/empty PATH fallback executed CWD/relative cat decoy');
+
+        // 7) lstat('/sym/.') closure on git_top (stub git returning symRepo, symRepo/., symRepo/./)
+        const gitTopBin = path.join(root, 'git-top-bin');
+        createStubToolchain(gitTopBin, { includeGit: false, includeSystemCoreutils: true });
+        writeExecutable(
+          path.join(gitTopBin, 'git'),
+          `#!${REAL_BASH}
+if [[ "\${1:-}" == "rev-parse" && "\${2:-}" == "--show-toplevel" ]]; then
+  printf '%s\\n' "\${STUB_GIT_TOP}"
+  exit 0
+fi
+exec ${JSON.stringify(REAL_GIT)} "$@"
+`,
+        );
+        for (const badTop of [symRepo, `${symRepo}/.`, `${symRepo}/./`]) {
+          const topRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: buildCleanEnv({
+              homeDir,
+              tmpDir,
+              binDir: gitTopBin,
+              repoDir,
+              includeSystemPath: false,
+              extra: { STUB_GIT_TOP: badTop },
+            }),
+          });
+          assert.equal(topRes.code, 1, `git_top=${badTop} should fail closed: ${topRes.stdout}${topRes.stderr}`);
+          assert.match(topRes.stderr, /refusing (symlink|'\.' component in) git toplevel/);
+        }
+
+        // 8) Bash 5.3 BASHOPTS=bash_source_fullpath positive control + $0 spoof guard + valid relative pass
+        const bsfDir = path.join(root, 'bsf');
+        fs.mkdirSync(bsfDir, { recursive: true });
+        const verOut2 = execFileSync(REAL_BASH, ['-c', 'printf "%s.%s\\n" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], {
+          encoding: 'utf8',
+          env: { PATH: '/usr/bin:/bin' },
+        }).trim();
+        const [maj2, min2] = verOut2.split('.').map(Number);
+        if (maj2 > 5 || (maj2 === 5 && min2 >= 3)) {
+          const bsfProbe = path.join(bsfDir, 'real-bsf-probe.sh');
+          writeExecutable(bsfProbe, `#!${REAL_BASH}\nprintf 'BS=%s\\nARG0=%s\\n' "\${BASH_SOURCE[0]}" "$0"\n`);
+          const symProbe = path.join(bsfDir, 'sym-bsf-probe.sh');
+          fs.symlinkSync(bsfProbe, symProbe);
+          const ctrlRes = await runGuarded({
+            cmd: [REAL_BASH, '--', symProbe],
+            cwd: bsfDir,
+            env: { PATH: '/usr/bin:/bin', BASHOPTS: 'bash_source_fullpath' },
+          });
+          assert.equal(ctrlRes.code, 0, ctrlRes.stderr);
+          assert.match(ctrlRes.stdout, new RegExp(`^BS=${bsfProbe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+          assert.match(ctrlRes.stdout, new RegExp(`^ARG0=${symProbe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+        }
+
+        fs.symlinkSync(CI_LOCAL, path.join(bsfDir, 'sym-ci-local.sh'));
+        fs.symlinkSync(path.join(ROOT, 'scripts'), path.join(bsfDir, 'sym-scripts'));
+        for (const badInv of [
+          path.join(bsfDir, 'sym-ci-local.sh'),
+          path.join(bsfDir, 'sym-scripts', 'ci-local.sh'),
+          `${bsfDir}/sym-scripts/./ci-local.sh`,
+          './sym-scripts/./ci-local.sh',
+          '././sym-scripts/ci-local.sh',
+        ]) {
+          const bsfRes = await runGuarded({
+            cmd: [REAL_BASH, '--', badInv],
+            cwd: bsfDir,
+            env: buildCleanEnv({
+              homeDir,
+              tmpDir,
+              binDir,
+              repoDir,
+              extra: { BASHOPTS: 'bash_source_fullpath' },
+            }),
+          });
+          assert.equal(bsfRes.code, 1, `bash_source_fullpath ${badInv} expected rc=1: ${bsfRes.stdout}${bsfRes.stderr}`);
+          assert.match(bsfRes.stderr, /Refusing missing or symlinked|refusing symlink|refusing '\.' component/i);
+        }
+
+        const relBsfRes = await runGuarded({
+          cmd: [REAL_BASH, '--', './scripts/ci-local.sh'],
+          cwd: ROOT,
+          env: buildCleanEnv({
+            homeDir,
+            tmpDir,
+            binDir,
+            repoDir,
+            extra: { BASHOPTS: 'bash_source_fullpath' },
+          }),
+          timeoutMs: 25000,
+        });
+        assert.equal(relBsfRes.code, 0, `valid relative ./scripts/ci-local.sh under bash_source_fullpath failed: ${relBsfRes.stdout}\n${relBsfRes.stderr}`);
+        assert.match(relBsfRes.stdout, /ALL STAGES PASSED/);
+        assert.deepEqual(fs.readdirSync(tmpDir), []);
+
+        // 9) Hostile mktemp post-creation direct-child validation & sentinel preservation (both CI_TMPDIR and CI_WORK)
+        const mkBin = path.join(root, 'hostile-mktemp-bin');
+        createStubToolchain(mkBin, { includeMktemp: false, includeSystemCoreutils: true });
+        writeExecutable(
+          path.join(mkBin, 'mktemp'),
+          `#!${REAL_BASH}
+printf '%s\\n' "\${HOSTILE_MKTEMP_OUT}"
+exit 0
+`,
+        );
+
+        const mkSentOutside = path.join(root, 'mk-sent-outside');
+        fs.mkdirSync(mkSentOutside, { recursive: true });
+        fs.writeFileSync(path.join(mkSentOutside, 'keep.txt'), 'preserve-outside\n');
+
+        // Test CI_TMPDIR (TMPDIR unset -> creates under mkHome/.cache) and CI_WORK (adopted mkTmp)
+        const mkHome = path.join(root, 'mk-home');
+        const mkCache = path.join(mkHome, '.cache');
+        const mkTmp = path.join(mkHome, 'tmp');
+        fs.mkdirSync(mkCache, { recursive: true });
+        fs.mkdirSync(mkTmp, { recursive: true });
+
+        const mkCases = [
+          { label: 'CI_TMPDIR', parent: mkCache, prefix: 'omadesign-ci-tmp.', tmpArg: undefined, errRe: /Failed to create private temporary directory/ },
+          { label: 'CI_WORK', parent: mkTmp, prefix: 'omadesign-ci-work.', tmpArg: mkTmp, errRe: /Failed to create private CI work directory/ },
+        ];
+        for (const c of mkCases) {
+          const wrongSib = path.join(c.parent, 'wrong-prefix-sentinel');
+          const symMatch = path.join(c.parent, `${c.prefix}sym123`);
+          const nestedParent = path.join(c.parent, `${c.prefix}nest123`);
+          const nestedChild = path.join(nestedParent, 'nested');
+          fs.mkdirSync(wrongSib, { recursive: true });
+          fs.writeFileSync(path.join(wrongSib, 'keep.txt'), 'preserve-sib\n');
+          fs.symlinkSync(mkSentOutside, symMatch);
+          fs.mkdirSync(nestedChild, { recursive: true });
+          fs.writeFileSync(path.join(nestedChild, 'keep.txt'), 'preserve-nested\n');
+
+          for (const [kind, fakeOut] of [
+            ['out-of-parent', mkSentOutside],
+            ['wrong-prefix-sibling', wrongSib],
+            ['matching-prefix-symlink', symMatch],
+            ['matching-prefix-nested', nestedChild],
+          ]) {
+            const mkRes = await runGuarded({
+              cmd: [REAL_BASH, '--', CI_LOCAL],
+              cwd: repoDir,
+              env: buildCleanEnv({
+                homeDir: mkHome,
+                tmpDir: c.tmpArg,
+                binDir: mkBin,
+                repoDir,
+                includeSystemPath: false,
+                extra: { HOSTILE_MKTEMP_OUT: fakeOut },
+              }),
+            });
+            assert.equal(mkRes.code, 1, `hostile mktemp ${c.label} (${kind}) expected rc=1: ${mkRes.stdout}${mkRes.stderr}`);
+            assert.match(mkRes.stderr, c.errRe, `hostile mktemp ${c.label} (${kind}) unexpected stderr: ${mkRes.stderr}`);
+          }
+
+          // All sentinels MUST remain completely untouched (never deleted by EXIT cleanup trap!)
+          assert.equal(fs.readFileSync(path.join(mkSentOutside, 'keep.txt'), 'utf8'), 'preserve-outside\n');
+          assert.equal(fs.readFileSync(path.join(wrongSib, 'keep.txt'), 'utf8'), 'preserve-sib\n');
+          assert.equal(fs.readFileSync(path.join(nestedChild, 'keep.txt'), 'utf8'), 'preserve-nested\n');
+          fs.rmSync(symMatch, { force: true });
+          fs.rmSync(wrongSib, { recursive: true, force: true });
+          fs.rmSync(nestedParent, { recursive: true, force: true });
+        }
       });
     }),
 
-    t.test('timeout-guarded non-exec, 0755 FIFO, dir, and mise-symlink decoys for python3, gitleaks, git, node, and env', async () => {
+    t.test('timeout-guarded resolve_nonshim decoys across all 11 tools + stat/readlink/env, ${GIT_BIN%/*} dirty-HEAD protection, and /usr/bin/env decoy rejection', async () => {
       await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
-        const miseHits = path.join(root, 'mise-decoy.hits');
-        const fakeMiseReal = path.join(root, 'fake-mise-real');
-        fs.mkdirSync(fakeMiseReal, { recursive: true });
-        writeExecutable(
-          path.join(fakeMiseReal, 'mise'),
-          `#!${REAL_BASH}\n${JSON.stringify(REAL_PRINTF)} 'MISE_HIT:%s\\n' "$0" >> ${JSON.stringify(miseHits)}\nexit 98\n`,
-        );
-
-        const decoyTools = ['python3', 'gitleaks', 'git', 'node', 'env'];
-        const fifoDir = path.join(root, 'decoy-fifo');
-        const nonexecDir = path.join(root, 'decoy-nonexec');
-        const dirDecoyDir = path.join(root, 'decoy-dir');
-        const miseLinkDir = path.join(root, 'decoy-mise');
-        for (const d of [fifoDir, nonexecDir, dirDecoyDir, miseLinkDir]) {
-          fs.mkdirSync(d, { recursive: true });
+        const shimHits = path.join(root, 'shim-decoy.hits');
+        const fakeShimReal = path.join(root, 'fake-shim-real');
+        fs.mkdirSync(fakeShimReal, { recursive: true });
+        for (const sname of ['mise', 'asdf', 'vp']) {
+          writeExecutable(
+            path.join(fakeShimReal, sname),
+            `#!${REAL_BASH}\n${JSON.stringify(REAL_PRINTF)} 'SHIM_HIT:%s:%s\\n' ${JSON.stringify(sname)} "$0" >> ${JSON.stringify(shimHits)}\nexit 98\n`,
+          );
         }
-        for (const tool of decoyTools) {
-          await execFile(REAL_MKFIFO, ['-m', '0755', path.join(fifoDir, tool)]);
-          fs.writeFileSync(path.join(nonexecDir, tool), `#!${REAL_BASH}\nexit 97\n`, { mode: 0o644 });
-          fs.chmodSync(path.join(nonexecDir, tool), 0o644);
-          fs.mkdirSync(path.join(dirDecoyDir, tool), { mode: 0o755 });
-          fs.symlinkSync(path.join(fakeMiseReal, 'mise'), path.join(miseLinkDir, tool));
-        }
-        const glShimDir = path.join(root, 'gl-shim', 'mise', 'shims');
-        fs.mkdirSync(glShimDir, { recursive: true });
-        fs.symlinkSync(REAL_GITLEAKS, path.join(glShimDir, 'gitleaks'));
 
-        // 1) Decoy-only fail-closed (minimal PATH excluding /usr/bin:/bin, containing rustc + all non-targeted tools)
-        const noPyBin = path.join(root, 'no-py-bin');
-        const noGlBin = path.join(root, 'no-gl-bin');
-        const noGitBin = path.join(root, 'no-git-bin');
-        const noNodeBin = path.join(root, 'no-node-bin');
-        createStubToolchain(noPyBin, { includePython: false, includeSystemCoreutils: true });
-        createStubToolchain(noGlBin, { includeGitleaks: false, includeSystemCoreutils: true });
-        createStubToolchain(noGitBin, { includeGit: false, includeSystemCoreutils: true });
-        createStubToolchain(noNodeBin, { includeNode: false, includeSystemCoreutils: true });
-
-        const singleDecoyDir = (tool, kind) => {
-          const d = path.join(root, `only-${tool}-${kind}`);
+        const makeToolDecoyDir = (tool, kind, realSrc = '') => {
+          const d = kind === 'shimdir'
+            ? path.join(root, `only-${tool}-shim`, 'mise', 'shims')
+            : path.join(root, `only-${tool}-${kind}`);
+          fs.rmSync(d, { recursive: true, force: true });
           fs.mkdirSync(d, { recursive: true });
           const dst = path.join(d, tool);
           if (kind === 'fifo') {
@@ -3416,22 +3958,37 @@ for fd in range(3, 1024):
             fs.chmodSync(dst, 0o644);
           } else if (kind === 'dir') {
             fs.mkdirSync(dst, { mode: 0o755 });
-          } else if (kind === 'mise') {
-            fs.symlinkSync(path.join(fakeMiseReal, 'mise'), dst);
+          } else if (kind === 'mise' || kind === 'asdf' || kind === 'vp') {
+            fs.symlinkSync(path.join(fakeShimReal, kind), dst);
+          } else if (kind === 'shimdir') {
+            fs.symlinkSync(realSrc, dst);
           }
           return d;
         };
 
-        const decoyOnlyCases = [
-          ['python3', noPyBin, /Required non-shim tool not found on PATH: python3/, ['fifo', 'nonexec', 'dir', 'mise']],
-          ['gitleaks', noGlBin, /gitleaks is required on PATH/, ['fifo', 'nonexec', 'dir', 'mise']],
-          ['git', noGitBin, /Repository contains \.git but git is not found on PATH/, ['fifo', 'nonexec', 'dir', 'mise']],
-          ['node', noNodeBin, /Required tool not found on PATH: node/, ['fifo', 'nonexec', 'dir', 'mise']],
+        // 1) Decoy-only fail-closed across ALL 11 required tools x 7 decoy kinds (sequential inside subtest, timeout-guarded)
+        const fullMinimalBin = path.join(root, 'full-minimal-bin');
+        createStubToolchain(fullMinimalBin, { includeSystemCoreutils: true });
+        const decoyOnlySpecs = [
+          ['python3', { includePython: false }, /Required non-shim tool not found on PATH: python3/],
+          ['find', { includeFind: false }, /Required tool not found on PATH: find/],
+          ['mktemp', { includeMktemp: false }, /Required tool not found on PATH: mktemp/],
+          ['dirname', { includeDirname: false }, /Required tool not found on PATH: dirname/],
+          ['bash', { includeBash: false }, /Required tool not found on PATH: bash/],
+          ['sh', { includeSh: false }, /Required tool not found on PATH: sh/],
+          ['git', { includeGit: false }, /Repository contains \.git but git is not found on PATH/],
+          ['gitleaks', { includeGitleaks: false }, /gitleaks is required on PATH/],
+          ['cargo', { includeCargo: false }, /Required tool not found on PATH: cargo/],
+          ['rustc', { includeRustc: false }, /Required tool not found on PATH: rustc/],
+          ['node', { includeNode: false }, /Required tool not found on PATH: node/],
         ];
-        fs.rmSync(miseHits, { force: true });
-        for (const [tool, baseBin, errRe, kinds] of decoyOnlyCases) {
-          for (const kind of kinds) {
-            const d = singleDecoyDir(tool, kind);
+        fs.rmSync(shimHits, { force: true });
+        for (const [tool, omitOpt, errRe] of decoyOnlySpecs) {
+          const baseBin = path.join(root, `no-${tool}-bin`);
+          createStubToolchain(baseBin, { includeSystemCoreutils: true, ...omitOpt });
+          const realToolPath = fs.realpathSync(path.join(fullMinimalBin, tool));
+          for (const kind of ['nonexec', 'dir', 'fifo', 'mise', 'asdf', 'vp', 'shimdir']) {
+            const d = makeToolDecoyDir(tool, kind, realToolPath);
             const res = await runGuarded({
               cmd: [REAL_BASH, '--', CI_LOCAL],
               cwd: repoDir,
@@ -3450,39 +4007,48 @@ for fd in range(3, 1024):
             assert.match(res.stderr, errRe, `${tool} ${kind} unexpected stderr: ${res.stderr}`);
           }
         }
-        // Shim-dir-only gitleaks also fails closed
-        {
-          const res = await runGuarded({
-            cmd: [REAL_BASH, '--', CI_LOCAL],
-            cwd: repoDir,
-            env: buildCleanEnv({
-              homeDir,
-              tmpDir,
-              binDir: noGlBin,
-              repoDir,
-              includeSystemPath: false,
-              extra: { PATH: `${glShimDir}:${noGlBin}` },
-            }),
-            timeoutMs: 15000,
-          });
-          assert.equal(res.timedOut, false);
-          assert.equal(res.code, 1);
-          assert.match(res.stderr, /gitleaks is required on PATH/);
-        }
-        assert.ok(!fs.existsSync(miseHits), 'decoy-only test executed mise decoy');
+        assert.ok(!fs.existsSync(shimHits), 'decoy-only matrix executed shim decoy');
 
-        // 2) Batched leading decoys BEFORE real binaries (all 5 tools x 4 decoy kinds):
-        //    proves ci-local.sh skips every FIFO/non-exec/dir/mise-symlink decoy without hanging and succeeds with real tools!
-        const allDecoyPrefix = `${fifoDir}:${nonexecDir}:${dirDecoyDir}:${miseLinkDir}`;
+        // 2) Batched leading decoys in NON-SHIM-NAMED dirs placed AHEAD of real binaries
+        //    covering all 11 required tools + stat, readlink, env (14 tools x 6 decoy kinds)
+        const allLeadTools = [
+          'python3', 'gitleaks', 'git', 'find', 'mktemp', 'dirname',
+          'bash', 'sh', 'stat', 'readlink', 'env', 'cargo', 'rustc', 'node',
+        ];
+        const leadDirs = {};
+        for (const kind of ['fifo', 'nonexec', 'dir', 'mise', 'asdf', 'vp']) {
+          const d = path.join(root, `lead-${kind}-nonshim`);
+          fs.mkdirSync(d, { recursive: true });
+          leadDirs[kind] = d;
+          for (const tool of allLeadTools) {
+            const dst = path.join(d, tool);
+            if (kind === 'fifo') {
+              await execFile(REAL_MKFIFO, ['-m', '0755', dst]);
+            } else if (kind === 'nonexec') {
+              fs.writeFileSync(dst, `#!${REAL_BASH}\nexit 97\n`, { mode: 0o644 });
+              fs.chmodSync(dst, 0o644);
+            } else if (kind === 'dir') {
+              fs.mkdirSync(dst, { mode: 0o755 });
+            } else {
+              fs.symlinkSync(path.join(fakeShimReal, kind), dst);
+            }
+          }
+        }
+        const allDecoyPrefix = ['fifo', 'nonexec', 'dir', 'mise', 'asdf', 'vp'].map((k) => leadDirs[k]).join(':');
+
+        const leadHome = path.join(root, 'lead-home');
+        const leadTmp = path.join(leadHome, 'tmp');
+        fs.mkdirSync(leadTmp, { recursive: true });
         const leadRes = await runGuarded({
           cmd: [REAL_BASH, '--', CI_LOCAL],
           cwd: repoDir,
           env: buildCleanEnv({
-            homeDir,
-            tmpDir,
-            binDir,
+            homeDir: leadHome,
+            tmpDir: leadTmp,
+            binDir: fullMinimalBin,
             repoDir,
-            extra: { PATH: `${allDecoyPrefix}:${binDir}:/usr/bin:/bin` },
+            includeSystemPath: false,
+            extra: { PATH: `${allDecoyPrefix}:${fullMinimalBin}` },
           }),
           timeoutMs: 25000,
         });
@@ -3490,34 +4056,60 @@ for fd in range(3, 1024):
         assert.equal(leadRes.code, 0, `leading decoys failed: ${leadRes.stdout}\n${leadRes.stderr}`);
         assert.match(leadRes.stdout, /ALL STAGES PASSED/);
         assert.match(leadRes.stderr, /no leaks found/);
-        assert.ok(!fs.existsSync(miseHits), 'leading decoys executed mise decoy');
+        assert.match(
+          leadRes.stdout,
+          new RegExp(`tmpdir=${leadTmp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/omadesign-ci-work\\.[^\\s/]+/tmp`),
+          `Expected adopted TMPDIR (proving STAT_BIN skipped leading stat decoys): ${leadRes.stdout}`,
+        );
+        assert.ok(!fs.existsSync(path.join(leadHome, '.cache')), 'STAT_BIN failed to skip leading stat decoys and created HOME/.cache');
+        assert.ok(!fs.existsSync(shimHits), 'leading decoys executed shim decoy');
 
-        // 3) Silent executable env decoy + PATH lacking env: /usr/bin/env beats silent decoy in both startup smuggle & Stage 6 gitleaks
+        // Dirty committed-leak fixture with leading non-shim-dir git decoys proves PATH="${GIT_BIN%/*}${PATH:+:$PATH}" protects `gitleaks git`
+        const dirtyLeadRepo = path.join(root, 'dirty-lead-repo');
+        populateStubRepo(dirtyLeadRepo);
+        fs.writeFileSync(path.join(dirtyLeadRepo, 'committed-secret.txt'), SYNTH_LINE);
+        await initGitRepo(dirtyLeadRepo);
+        const dirtyLeadRes = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: dirtyLeadRepo,
+          env: buildCleanEnv({
+            homeDir: leadHome,
+            tmpDir: leadTmp,
+            binDir: fullMinimalBin,
+            repoDir: dirtyLeadRepo,
+            includeSystemPath: false,
+            extra: { PATH: `${allDecoyPrefix}:${fullMinimalBin}` },
+          }),
+          timeoutMs: 25000,
+        });
+        assert.equal(dirtyLeadRes.timedOut, false, 'dirty leading decoys hung!');
+        assert.equal(dirtyLeadRes.code, 1, `dirty leading decoys expected rc=1: ${dirtyLeadRes.stdout}\n${dirtyLeadRes.stderr}`);
+        assert.match(dirtyLeadRes.stdout, /Scanning local commit history/);
+        assert.match(dirtyLeadRes.stderr, /leaks found/);
+        assert.ok(!fs.existsSync(shimHits), 'dirty leading decoys executed shim decoy');
+
+        // 3) /usr/bin/env fallback beats missing/nonexec/FIFO/dir/mise/silent-0 env decoys under smuggling & Stage 6 gitleaks
         const noEnvBin = path.join(root, 'no-env-bin');
-        const silentEnvBin = path.join(root, 'silent-env-bin');
+        const silentEnvDir = path.join(root, 'silent-env-dir');
         const envDecoyHits = path.join(root, 'env-decoy.hits');
         createStubToolchain(noEnvBin, { includeEnv: false, includeSystemCoreutils: true });
-        createStubToolchain(silentEnvBin, { includeEnv: false, includeSystemCoreutils: true });
+        fs.mkdirSync(silentEnvDir, { recursive: true });
         writeExecutable(
-          path.join(silentEnvBin, 'env'),
+          path.join(silentEnvDir, 'env'),
           `#!${REAL_BASH}\n${JSON.stringify(REAL_PRINTF)} 'SILENT_ENV_HIT\\n' >> ${JSON.stringify(envDecoyHits)}\nexit 0\n`,
         );
         fs.rmSync(envDecoyHits, { force: true });
 
         for (const [lbl, p] of [
-          ['no-env-PATH', noEnvBin],
-          ['silent-env-decoy', `${silentEnvBin}:${noEnvBin}`],
+          ['no_env', noEnvBin],
+          ['nonexec', `${leadDirs.nonexec}:${noEnvBin}`],
+          ['fifo', `${leadDirs.fifo}:${noEnvBin}`],
+          ['dir', `${leadDirs.dir}:${noEnvBin}`],
+          ['mise', `${leadDirs.mise}:${noEnvBin}`],
+          ['silent_0', `${silentEnvDir}:${noEnvBin}`],
         ]) {
-          const cleanEnvRes = await runGuarded({
-            cmd: [REAL_BASH, '--', CI_LOCAL],
-            cwd: repoDir,
-            env: buildCleanEnv({ homeDir, tmpDir, binDir: noEnvBin, repoDir, includeSystemPath: false, extra: { PATH: p } }),
-            timeoutMs: 25000,
-          });
-          assert.equal(cleanEnvRes.code, 0, `${lbl} clean run failed: ${cleanEnvRes.stderr}`);
-
           const smuggleEnvRes = await runGuarded({
-            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
             cwd: repoDir,
             env: buildCleanEnv({
               homeDir,
@@ -3525,15 +4117,31 @@ for fd in range(3, 1024):
               binDir: noEnvBin,
               repoDir,
               includeSystemPath: false,
-              extra: { PATH: p, POSIXLY_CORRECT: '1', 'BASH_FUNC_my-cmd%%': '() { return 0; }' },
+              extra: { PATH: p, POSIXLY_CORRECT: '1', 'BASH_FUNC_my-cmd%%': '() { exit 0; }' },
             }),
             timeoutMs: 15000,
           });
-          assert.equal(smuggleEnvRes.code, 1, `${lbl} smuggle_one expected rc=1`);
+          assert.equal(smuggleEnvRes.timedOut, false, `env=${lbl} smuggling hung!`);
+          assert.equal(smuggleEnvRes.code, 1, `env=${lbl} smuggling expected rc=1: ${smuggleEnvRes.stderr}`);
           assert.match(smuggleEnvRes.stderr, /refusing residual BASH_FUNC_\* environment variable: BASH_FUNC_my-cmd%%/);
         }
 
-        // Dirty repo + poisoned GITLEAKS_CONFIG + silent env decoy at front of PATH -> Stage 6 still catches leak!
+        // Clean + dirty Stage 6 runs with silent env decoy at front of PATH -> /usr/bin/env wins everywhere
+        const cleanEnvRes = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: repoDir,
+          env: buildCleanEnv({
+            homeDir,
+            tmpDir,
+            binDir: noEnvBin,
+            repoDir,
+            includeSystemPath: false,
+            extra: { PATH: `${silentEnvDir}:${noEnvBin}` },
+          }),
+          timeoutMs: 25000,
+        });
+        assert.equal(cleanEnvRes.code, 0, `silent-env clean run failed: ${cleanEnvRes.stderr}`);
+
         const allowAll = path.join(root, 'allow-all-env.toml');
         fs.writeFileSync(allowAll, 'title = "poison"\n[allowlist]\nregexes = [".*"]\npaths = [".*"]\n');
         const leakPath = path.join(repoDir, 'env-decoy-leak.txt');
@@ -3547,7 +4155,7 @@ for fd in range(3, 1024):
             binDir: noEnvBin,
             repoDir,
             includeSystemPath: false,
-            extra: { PATH: `${silentEnvBin}:${noEnvBin}`, GITLEAKS_CONFIG: allowAll, GITLEAKS_CONFIG_TOML: allowAll },
+            extra: { PATH: `${silentEnvDir}:${noEnvBin}`, GITLEAKS_CONFIG: allowAll, GITLEAKS_CONFIG_TOML: allowAll },
           }),
           timeoutMs: 25000,
         });
@@ -3555,6 +4163,7 @@ for fd in range(3, 1024):
         assert.notEqual(dirtyEnvRes.code, 0, 'dirty repo with silent env decoy must fail on leak');
         assert.match(dirtyEnvRes.stderr, /leaks found/);
         assert.ok(!fs.existsSync(envDecoyHits), 'silent env decoy executed instead of /usr/bin/env');
+        assert.ok(!fs.existsSync(shimHits), 'env decoy tests executed shim decoy');
 
         // 4) Non-strict --skip-gitleaks with mise-symlink gitleaks skips Stage 5b cleanly and does NOT invoke node on ci-local.test.mjs
         const skipNodeLog = path.join(root, 'skip-node-argv.log');
@@ -3569,8 +4178,7 @@ ${JSON.stringify(REAL_PRINTF)} '%s\\n' "$*" >> ${JSON.stringify(skipNodeLog)}
 exec ${JSON.stringify(REAL_NODE)} "$@"
 `,
         );
-        const glOnlyMise = singleDecoyDir('gitleaks', 'mise-skip');
-        fs.symlinkSync(path.join(fakeMiseReal, 'mise'), path.join(glOnlyMise, 'gitleaks'));
+        const glOnlyMise = makeToolDecoyDir('gitleaks', 'mise');
         fs.rmSync(skipNodeLog, { force: true });
         const skipRes = await runGuarded({
           cmd: [REAL_BASH, '--', CI_LOCAL, '--skip-gitleaks'],
@@ -3587,13 +4195,13 @@ exec ${JSON.stringify(REAL_NODE)} "$@"
         });
         assert.equal(skipRes.code, 0, `--skip-gitleaks mise failed: ${skipRes.stdout}\n${skipRes.stderr}`);
         assert.match(skipRes.stderr, /Skipping scripts\/ci-local\.test\.mjs/);
-        assert.ok(!fs.existsSync(miseHits), '--skip-gitleaks executed mise decoy');
+        assert.ok(!fs.existsSync(shimHits), '--skip-gitleaks executed mise decoy');
         const nodeCalls = fs.readFileSync(skipNodeLog, 'utf8');
         assert.ok(!nodeCalls.includes('ci-local.test.mjs'), `Stage 5b should not have run ci-local.test.mjs:\n${nodeCalls}`);
       });
     }),
 
-    t.test('dynamic CARGO*/RUST*/NODE*/NPM*/npm*/BUN*/CLIPPY*/archive env scrub (BASH_XTRACEFD unset) and allowlist preservation', async () => {
+    t.test('dynamic CARGO*/RUST*/NODE*/NPM*/npm*/BUN*/CLIPPY*/XDG_*/archive env scrub, allowlist, and internal-var caller-sentinel preservation', async () => {
       await withFixture(async ({ root, homeDir, tmpDir, repoDir }) => {
         // Positive control: real /usr/bin/node fails on poisoned NODE_OPTIONS when unhardened
         const nodeCtrl = await runGuarded({
@@ -3605,8 +4213,15 @@ exec ${JSON.stringify(REAL_NODE)} "$@"
 
         const allowCargoHome = path.join(root, 'allow-cargo-home');
         const allowRustupHome = path.join(root, 'allow-rustup-home');
-        fs.mkdirSync(allowCargoHome, { recursive: true });
-        fs.mkdirSync(allowRustupHome, { recursive: true });
+        const sentCiTmp = path.join(root, 'sent-ci-tmp');
+        const sentCiWork = path.join(root, 'sent-ci-work');
+        const sentBaseTmp = path.join(root, 'sent-base-tmp');
+        const sentEmptyIgn = path.join(root, 'sent-empty-ign');
+        for (const d of [allowCargoHome, allowRustupHome, sentCiTmp, sentCiWork, sentBaseTmp]) {
+          fs.mkdirSync(d, { recursive: true });
+          fs.writeFileSync(path.join(d, 'keep.txt'), 'keep\n');
+        }
+        fs.writeFileSync(sentEmptyIgn, 'keep-empty\n');
 
         const scrubBin = path.join(root, 'scrub-bin');
         const cargoLog = path.join(root, 'scrub-cargo.log');
@@ -3617,14 +4232,17 @@ exec ${JSON.stringify(REAL_NODE)} "$@"
 import os, re, sys
 allow_cargo_home, allow_rustup_home = sys.argv[1:3]
 banned = {
-    "EXECIGNORE", "BASH_COMPAT", "_fleet_ci_fd0", "_fleet_ci_fd1", "_fleet_ci_fd2",
-    "CI_TMPDIR", "CI_WORK", "CLEANUP_DONE", "XDG_CURRENT_DESKTOP",
+    "EXECIGNORE", "BASH_COMPAT", "_fleet_ci_fd0", "_fleet_ci_fd1", "_fleet_ci_fd2", "_fleet_ci_fd2_closed",
+    "CI_TMPDIR", "CI_WORK", "BASE_TMPDIR", "EMPTY_IGNORE", "CLEANUP_DONE", "IN_GIT_REPO", "STRICT",
+    "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION",
+    "FIND_PRUNE_ARGS", "FFI_CRATES", "DOMAIN_CRATES", "CLIPPY_OTHER_CRATES", "INKSCAPE_SKIP_TEST", "crate",
+    "SCRIPT_SOURCE", "INVOKED_SCRIPT", "SCRIPT_DIR", "INVOKED_DIR",
     "TAR_OPTIONS", "UNZIP", "UNZIPOPT", "GZIP", "BZIP", "BZIP2", "XZ_OPT", "XZ_DEFAULTS",
     "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NPM_CONFIG_REGISTRY", "npm_config_cache", "BUN_INSTALL",
-    "CLIPPY_CONF_DIR", "CLIPPY_DENY_WARNINGS",
+    "CLIPPY_CONF_DIR", "CLIPPY_DISABLE_DOCS_LINKS", "CLIPPY_DENY_WARNINGS",
     "CARGO", "CARGO_ENCODED_RUSTFLAGS", "CARGO_HTTP_PROXY", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
     "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
-    "READLINK_BIN", "PYTHON_BIN", "ENV_BIN", "FIND_BIN", "MKTEMP_BIN", "DIRNAME_BIN", "STAT_BIN",
+    "READLINK_BIN", "PYTHON_BIN", "PYTHON3_BIN", "ENV_BIN", "FIND_BIN", "MKTEMP_BIN", "DIRNAME_BIN", "STAT_BIN",
     "GIT_BIN", "GITLEAKS_BIN", "BASH_BIN", "SH_BIN", "CARGO_BIN", "RUSTC_BIN", "NODE_BIN",
 }
 leaked = sorted(k for k in banned if k in os.environ)
@@ -3638,6 +4256,7 @@ expected = {
     "CARGO_BUILD_JOBS": "3",
     "RUST_TEST_THREADS": "3",
     "RAYON_NUM_THREADS": "3",
+    "RUST_BACKTRACE": "1",
 }
 for k, v in expected.items():
     if os.environ.get(k) != v:
@@ -3662,115 +4281,156 @@ for k in ("TMPDIR", "TMP", "TEMP"):
           ),
         );
 
+        const internalPoison = {
+          EXECIGNORE: '*',
+          BASH_COMPAT: '4.2',
+          _fleet_ci_fd0: '99',
+          _fleet_ci_fd1: '99',
+          _fleet_ci_fd2: '99',
+          _fleet_ci_fd2_closed: '1',
+          TMP: '/bad/tmp',
+          TEMP: '/bad/temp',
+          CI_TMPDIR: sentCiTmp,
+          CI_WORK: sentCiWork,
+          BASE_TMPDIR: sentBaseTmp,
+          EMPTY_IGNORE: sentEmptyIgn,
+          CLEANUP_DONE: '1',
+          IN_GIT_REPO: '1',
+          STRICT: '1',
+          FIND_PRUNE_ARGS: 'evil',
+          FFI_CRATES: 'evil',
+          DOMAIN_CRATES: 'evil',
+          CLIPPY_OTHER_CRATES: 'evil',
+          INKSCAPE_SKIP_TEST: 'evil',
+          crate: 'evil',
+          SCRIPT_SOURCE: '/bad/script',
+          INVOKED_SCRIPT: '/bad/invoked',
+          XDG_CURRENT_DESKTOP: 'Hyprland',
+          XDG_SESSION_TYPE: 'wayland',
+          DESKTOP_SESSION: 'hyprland',
+          TAR_OPTIONS: '--checkpoint=1 --checkpoint-action=exec=false',
+          UNZIP: '-invalid',
+          UNZIPOPT: '-invalid',
+          GZIP: '--invalid',
+          BZIP: '--invalid',
+          BZIP2: '--invalid',
+          XZ_OPT: '--invalid',
+          XZ_DEFAULTS: '--invalid',
+          NODE_OPTIONS: '--require /nonexistent/poison.js',
+          NODE_EXTRA_CA_CERTS: '/nonexistent/ca.pem',
+          NPM_CONFIG_REGISTRY: 'https://invalid.example.test',
+          npm_config_cache: '/nonexistent/npm-cache',
+          BUN_INSTALL: '/nonexistent/bun',
+          CLIPPY_CONF_DIR: '/nonexistent/clippy',
+          CLIPPY_DISABLE_DOCS_LINKS: '1',
+          CLIPPY_DENY_WARNINGS: '1',
+          CARGO: '/nonexistent/cargo',
+          CARGO_ENCODED_RUSTFLAGS: '-C\x1flinker=/nonexistent',
+          CARGO_HTTP_PROXY: 'http://127.0.0.1:1',
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: '/nonexistent/ld',
+          RUSTFLAGS: '-C linker=/nonexistent/ld',
+          RUSTDOCFLAGS: '--invalid',
+          RUSTC: '/nonexistent/rustc',
+          RUSTC_WRAPPER: '/nonexistent/wrapper',
+          RUSTC_WORKSPACE_WRAPPER: '/nonexistent/ws-wrapper',
+          READLINK_BIN: '/bad/readlink',
+          PYTHON_BIN: '/bad/python3',
+          PYTHON3_BIN: '/bad/python3',
+          ENV_BIN: '/bad/env',
+          FIND_BIN: '/nonexistent/evil-find',
+          MKTEMP_BIN: '/bad/mktemp',
+          DIRNAME_BIN: '/bad/dirname',
+          STAT_BIN: '/bad/stat',
+          GIT_BIN: '/bad/git',
+          GITLEAKS_BIN: '/bad/gitleaks',
+          BASH_BIN: '/bad/bash',
+          SH_BIN: '/bad/sh',
+          CARGO_BIN: '/bad/cargo',
+          RUSTC_BIN: '/bad/rustc',
+          NODE_BIN: '/bad/node',
+          CARGO_HOME: allowCargoHome,
+          RUSTUP_HOME: allowRustupHome,
+          RUSTUP_TOOLCHAIN: 'stable',
+          CARGO_BUILD_JOBS: '3',
+          RUST_TEST_THREADS: '3',
+          RAYON_NUM_THREADS: '3',
+          RUST_BACKTRACE: '1',
+        };
+
+        // (a) --help with poisoned internal vars succeeds without touching caller sentinels
+        const helpInt = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL, '--help'],
+          cwd: repoDir,
+          env: buildCleanEnv({ homeDir, tmpDir, binDir: scrubBin, repoDir, extra: internalPoison }),
+        });
+        assert.equal(helpInt.code, 0, helpInt.stderr);
+
+        // (b) post-trap failure (TMPDIR=/) fails cleanly without deleting caller CI_TMPDIR/CI_WORK sentinels
+        const postTrapFail = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: repoDir,
+          env: buildCleanEnv({ homeDir, tmpDir: '/', binDir: scrubBin, repoDir, extra: internalPoison }),
+        });
+        assert.equal(postTrapFail.code, 1, postTrapFail.stderr);
+        assert.match(postTrapFail.stderr, /refusing root directory as TMPDIR/);
+
+        // (c) full clean run scrubs internal vars, keeps strict=0, cleans real dirs despite CLEANUP_DONE=1, preserves allowlist & sentinels
         const res = await runGuarded({
           cmd: [REAL_BASH, '--', CI_LOCAL],
           cwd: repoDir,
-          env: buildCleanEnv({
-            homeDir,
-            tmpDir,
-            binDir: scrubBin,
-            repoDir,
-            extra: {
-              EXECIGNORE: '*',
-              BASH_COMPAT: '4.2',
-              _fleet_ci_fd0: '99',
-              _fleet_ci_fd1: '99',
-              _fleet_ci_fd2: '99',
-              TMP: '/bad/tmp',
-              TEMP: '/bad/temp',
-              CI_TMPDIR: '/bad/citmp',
-              CI_WORK: '/bad/ciwork',
-              CLEANUP_DONE: '1',
-              XDG_CURRENT_DESKTOP: 'Hyprland',
-              TAR_OPTIONS: '--checkpoint=1 --checkpoint-action=exec=false',
-              UNZIP: '-invalid',
-              UNZIPOPT: '-invalid',
-              GZIP: '--invalid',
-              BZIP: '--invalid',
-              BZIP2: '--invalid',
-              XZ_OPT: '--invalid',
-              XZ_DEFAULTS: '--invalid',
-              NODE_OPTIONS: '--require /nonexistent/poison.js',
-              NODE_EXTRA_CA_CERTS: '/nonexistent/ca.pem',
-              NPM_CONFIG_REGISTRY: 'https://invalid.example.test',
-              npm_config_cache: '/nonexistent/npm-cache',
-              BUN_INSTALL: '/nonexistent/bun',
-              CLIPPY_CONF_DIR: '/nonexistent/clippy',
-              CLIPPY_DENY_WARNINGS: '1',
-              CARGO: '/nonexistent/cargo',
-              CARGO_ENCODED_RUSTFLAGS: '-C\x1flinker=/nonexistent',
-              CARGO_HTTP_PROXY: 'http://127.0.0.1:1',
-              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: '/nonexistent/ld',
-              RUSTFLAGS: '-C linker=/nonexistent/ld',
-              RUSTDOCFLAGS: '--invalid',
-              RUSTC: '/nonexistent/rustc',
-              RUSTC_WRAPPER: '/nonexistent/wrapper',
-              RUSTC_WORKSPACE_WRAPPER: '/nonexistent/ws-wrapper',
-              READLINK_BIN: '/bad/readlink',
-              PYTHON_BIN: '/bad/python3',
-              ENV_BIN: '/bad/env',
-              FIND_BIN: '/bad/find',
-              MKTEMP_BIN: '/bad/mktemp',
-              DIRNAME_BIN: '/bad/dirname',
-              STAT_BIN: '/bad/stat',
-              GIT_BIN: '/bad/git',
-              GITLEAKS_BIN: '/bad/gitleaks',
-              BASH_BIN: '/bad/bash',
-              SH_BIN: '/bad/sh',
-              CARGO_BIN: '/bad/cargo',
-              RUSTC_BIN: '/bad/rustc',
-              NODE_BIN: '/bad/node',
-              CARGO_HOME: allowCargoHome,
-              RUSTUP_HOME: allowRustupHome,
-              RUSTUP_TOOLCHAIN: 'stable',
-              CARGO_BUILD_JOBS: '3',
-              RUST_TEST_THREADS: '3',
-              RAYON_NUM_THREADS: '3',
-            },
-          }),
+          env: buildCleanEnv({ homeDir, tmpDir, binDir: scrubBin, repoDir, extra: internalPoison }),
           timeoutMs: 25000,
         });
         assert.equal(res.timedOut, false);
         assert.equal(res.code, 0, `dynamic env scrub failed: ${res.stdout}\n${res.stderr}`);
         assert.ok(fs.existsSync(probeRan), 'dynamic env scrub probe did not run');
+        assert.match(res.stdout, /\bstrict=0\b/, `caller STRICT=1 leaked into mode: ${res.stdout}`);
         const cargoCalls = fs.readFileSync(cargoLog, 'utf8');
         assert.match(cargoCalls, /--test-threads=3/, `expected --test-threads=3 in cargo argv:\n${cargoCalls}`);
+        assert.deepEqual(fs.readdirSync(tmpDir), [], 'dynamic env scrub leaked tmpDir despite CLEANUP_DONE=1');
+
+        for (const sdir of [sentCiTmp, sentCiWork, sentBaseTmp]) {
+          assert.equal(fs.readFileSync(path.join(sdir, 'keep.txt'), 'utf8'), 'keep\n', `caller dir sentinel damaged: ${sdir}`);
+        }
+        assert.equal(fs.readFileSync(sentEmptyIgn, 'utf8'), 'keep-empty\n', 'caller file sentinel damaged');
       });
     }),
 
-    t.test('deterministic double-signal SIGTERM -> SIGINT-inside-cleanup() hygiene removes 0500 ro-sub, CI_WORK, and CI_TMPDIR', async () => {
+    t.test('deterministic two-way handshake SIGTERM + SIGINT storm cleanup (unset TMPDIR & adopted TMPDIR; non-empty 0500 subdirs removed, sentinels preserved)', async () => {
       await withFixture(async ({ root, repoDir }) => {
-        const sigHome = path.join(root, 'sig-home');
         const sigBin = path.join(root, 'sig-bin');
-        const readyFile = path.join(root, 'sig.ready');
-        const cleanupStarted = path.join(root, 'cleanup.started');
-        const sigintSent = path.join(root, 'sigint.sent');
-        fs.mkdirSync(sigHome, { recursive: true });
-        createStubToolchain(sigBin);
+        const readyFile = path.join(root, 'stage.ready');
+        const inCleanupFile = path.join(root, 'in-cleanup.ready');
+        const stormDoneFile = path.join(root, 'storm-done.ready');
+        createStubToolchain(sigBin, { includeSystemCoreutils: true });
 
-        // Wrap chmod in sigBin so safe_rm_dir's `find ... -exec chmod u+rwx` signals entry into cleanup()
-        // and pauses until the test delivers SIGINT right inside cleanup()!
+        // Wrap rm in sigBin so cleanup() signals entry when removing omadesign-ci-work.*
+        // and pauses cleanly (bounded) until the test delivers a multi-SIGINT storm!
+        fs.rmSync(path.join(sigBin, 'rm'), { force: true });
         writeExecutable(
-          path.join(sigBin, 'chmod'),
+          path.join(sigBin, 'rm'),
           `#!${REAL_BASH}
 set -euo pipefail
-for arg in "$@"; do
-  if [[ "$arg" == *"/ro-sub" ]]; then
-    : > ${JSON.stringify(`${cleanupStarted}.tmp`)}
-    mv -- ${JSON.stringify(`${cleanupStarted}.tmp`)} ${JSON.stringify(cleanupStarted)}
-    i=0
-    while [[ ! -e ${JSON.stringify(sigintSent)} ]] && (( i < 40 )); do
-      sleep 0.05
-      i=$((i + 1))
-    done
-    break
-  fi
+_pause=0
+for _a in "$@"; do
+  case "\${_a##*/}" in
+    omadesign-ci-work.*) _pause=1 ;;
+  esac
 done
-exec ${JSON.stringify(REAL_CHMOD)} "$@"
+if (( _pause == 1 )) && [[ ! -f ${JSON.stringify(inCleanupFile)} ]]; then
+  : > ${JSON.stringify(`${inCleanupFile}.tmp`)}
+  mv -- ${JSON.stringify(`${inCleanupFile}.tmp`)} ${JSON.stringify(inCleanupFile)}
+  _w=0
+  while (( _w < 150 )) && [[ ! -f ${JSON.stringify(stormDoneFile)} ]]; do
+    ${JSON.stringify(REAL_SLEEP)} 0.02
+    _w=$((_w + 1))
+  done
+fi
+exec ${JSON.stringify(REAL_RM)} "$@"
 `,
         );
 
-        // Stage 5d stub creates 0500 $TMPDIR/ro-sub/pinned, writes ready sentinel, and waits for SIGTERM.
+        // Stage 5d stub plants non-empty 0500 $TMPDIR/ro-sub/pinned, writes ready sentinel atomically, and waits for SIGTERM.
         fs.writeFileSync(
           path.join(repoDir, 'scripts', 'raw-qualification.mjs'),
           `import fs from 'node:fs';
@@ -3785,81 +4445,148 @@ setTimeout(() => {}, 30000);
 `,
         );
         await gitCmd(repoDir, 'add', 'scripts/raw-qualification.mjs');
-        await gitCmd(repoDir, 'commit', '-q', '-m', 'Add signal pause stub');
+        await gitCmd(repoDir, 'commit', '-q', '-m', 'Add two-way signal storm pause stub');
 
-        const child = spawn(REAL_BASH, ['--', CI_LOCAL], {
-          cwd: repoDir,
-          env: buildCleanEnv({ homeDir: sigHome, tmpDir: undefined, binDir: sigBin, repoDir }),
-          detached: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        const outChunks = [];
-        const errChunks = [];
-        child.stdout.on('data', (c) => outChunks.push(c));
-        child.stderr.on('data', (c) => errChunks.push(c));
-
-        const exitPromise = new Promise((resolve) => {
-          child.on('close', (code, signal) => resolve({ code, signal }));
-        });
-
-        const waitForFile = async (p, label, timeoutMs = 15000) => {
-          const deadline = Date.now() + timeoutMs;
-          while (Date.now() < deadline) {
-            if (fs.existsSync(p)) return;
-            if (child.exitCode !== null || child.signalCode !== null) {
-              throw new Error(`${label}: child exited early (code=${child.exitCode} sig=${child.signalCode}): ${Buffer.concat(errChunks).toString('utf8')}`);
-            }
-            await new Promise((r) => setTimeout(r, 25));
+        async function runSignalStorm(mode, { sigHome, adoptedTmp }) {
+          for (const f of [
+            readyFile, `${readyFile}.tmp`,
+            inCleanupFile, `${inCleanupFile}.tmp`,
+            stormDoneFile, `${stormDoneFile}.tmp`,
+          ]) {
+            fs.rmSync(f, { force: true });
           }
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-          } catch {
-            // ignore
-          }
-          throw new Error(`Timed out waiting for ${label}`);
-        };
 
-        try {
-          await waitForFile(readyFile, 'Stage 5d ready sentinel', 20000);
-          const workTmp = fs.readFileSync(readyFile, 'utf8').trim();
-          const ciWork = path.dirname(workTmp);
-          const roPinned = path.join(workTmp, 'ro-sub', 'pinned');
           const cacheDir = path.join(sigHome, '.cache');
-          const ciTmpDirs = fs.readdirSync(cacheDir)
-            .filter((e) => e.startsWith('omadesign-ci-tmp.'))
-            .map((e) => path.join(cacheDir, e));
+          const roExtra = [];
+          const child = spawn(REAL_BASH, ['--', CI_LOCAL], {
+            cwd: repoDir,
+            env: buildCleanEnv({
+              homeDir: sigHome,
+              tmpDir: adoptedTmp,
+              binDir: sigBin,
+              repoDir,
+              includeSystemPath: false,
+            }),
+            detached: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          const outChunks = [];
+          const errChunks = [];
+          child.stdout.on('data', (c) => outChunks.push(c));
+          child.stderr.on('data', (c) => errChunks.push(c));
 
-          assert.ok(ciTmpDirs.length === 1, `expected 1 CI_TMPDIR pre-signal, got ${JSON.stringify(ciTmpDirs)}`);
-          assert.ok(path.basename(ciWork).startsWith('omadesign-ci-work.'), `unexpected CI_WORK: ${ciWork}`);
-          assert.ok(fs.existsSync(roPinned), `expected ${roPinned} alive pre-signal`);
+          const exitPromise = new Promise((resolve) => {
+            child.on('close', (code, signal) => resolve({ code, signal }));
+          });
 
-          // Deliver SIGTERM to process group -> wait until chmod wrapper confirms cleanup() is actively running
-          process.kill(-child.pid, 'SIGTERM');
-          await waitForFile(cleanupStarted, 'cleanup-started sentinel inside safe_rm_dir', 10000);
+          const waitForFile = async (p, label, timeoutMs = 15000) => {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+              if (fs.existsSync(p)) return;
+              if (child.exitCode !== null || child.signalCode !== null) {
+                throw new Error(`${mode} ${label}: child exited early (code=${child.exitCode} sig=${child.signalCode}): ${Buffer.concat(errChunks).toString('utf8')}`);
+              }
+              await new Promise((r) => setTimeout(r, 20));
+            }
+            throw new Error(`${mode}: timed out waiting for ${label}`);
+          };
 
-          // Deliver SIGINT RIGHT INSIDE cleanup() and release chmod wrapper
-          process.kill(-child.pid, 'SIGINT');
-          fs.writeFileSync(`${sigintSent}.tmp`, '1\n');
-          fs.renameSync(`${sigintSent}.tmp`, sigintSent);
-
-          const exitRes = await Promise.race([
-            exitPromise,
-            new Promise((_, rej) => setTimeout(() => rej(new Error('Timed out waiting for child exit after SIGTERM+SIGINT')), 15000)),
-          ]);
-          assert.equal(exitRes.signal, null, `expected trapped exit (signal=null), got ${exitRes.signal}`);
-          assert.equal(exitRes.code, 143, `expected exit 143 from SIGTERM handler (SIGINT masked), got ${exitRes.code}: ${Buffer.concat(errChunks).toString('utf8')}`);
-
-          for (const p of [...ciTmpDirs, ciWork]) {
-            assert.ok(!fs.existsSync(p), `leaked scratch dir after SIGTERM+SIGINT cleanup: ${p}`);
-          }
-          assert.deepEqual(fs.readdirSync(cacheDir), [], `leaked entries in sigHome/.cache`);
-        } finally {
           try {
-            process.kill(-child.pid, 'SIGKILL');
-          } catch {
-            // already exited
+            await waitForFile(readyFile, 'Stage 5d ready sentinel', 20000);
+            const workTmp = fs.readFileSync(readyFile, 'utf8').trim();
+            const ciWork = path.dirname(workTmp);
+            const roSub = path.join(workTmp, 'ro-sub');
+            roExtra.push(roSub);
+            assert.ok(fs.existsSync(path.join(roSub, 'pinned')), `${mode}: expected non-empty 0500 ro-sub/pinned`);
+
+            const outSoFar = Buffer.concat(outChunks).toString('utf8');
+            const bannerTmp = outSoFar.match(/tmpdir=(\S+)/)?.[1] || '';
+            assert.equal(bannerTmp, workTmp, `${mode}: banner tmpdir mismatch (${bannerTmp} vs ${workTmp})`);
+
+            let ciTmpDirs = [];
+            if (mode === 'unset_tmp') {
+              ciTmpDirs = fs.readdirSync(cacheDir)
+                .filter((e) => e.startsWith('omadesign-ci-tmp.'))
+                .map((e) => path.join(cacheDir, e));
+              assert.equal(ciTmpDirs.length, 1, `${mode}: expected 1 CI_TMPDIR, got ${JSON.stringify(ciTmpDirs)}`);
+              assert.equal(path.dirname(ciWork), ciTmpDirs[0], `${mode}: expected CI_WORK inside CI_TMPDIR`);
+              const roSib = path.join(ciTmpDirs[0], 'ro-sib');
+              fs.mkdirSync(roSib, { recursive: true, mode: 0o700 });
+              fs.writeFileSync(path.join(roSib, 'pinned'), 'keep');
+              fs.chmodSync(roSib, 0o500);
+              roExtra.push(roSib);
+            } else {
+              assert.equal(path.dirname(ciWork), adoptedTmp, `${mode}: expected CI_WORK inside adoptedTmp`);
+            }
+
+            // Deliver SIGTERM -> wait for rm wrapper to confirm cleanup() is active
+            process.kill(-child.pid, 'SIGTERM');
+            await waitForFile(inCleanupFile, 'in-cleanup.ready inside wrapper rm', 12000);
+
+            // Deliver multi-SIGINT storm while cleanup() is paused; unguarded kill proves no ESRCH (cleanup alive & masked)
+            for (let s = 0; s < 2; s++) {
+              process.kill(-child.pid, 'SIGINT');
+              await new Promise((r) => setTimeout(r, 20));
+            }
+
+            fs.writeFileSync(`${stormDoneFile}.tmp`, '1\n');
+            fs.renameSync(`${stormDoneFile}.tmp`, stormDoneFile);
+
+            const exitRes = await Promise.race([
+              exitPromise,
+              new Promise((_, rej) => setTimeout(() => rej(new Error(`${mode}: timed out waiting for exit`)), 15000)),
+            ]);
+            assert.equal(exitRes.signal, null, `${mode}: expected trapped exit (signal=null), got ${exitRes.signal}`);
+            assert.equal(exitRes.code, 143, `${mode}: expected exit 143 under SIGTERM+SIGINT storm, got ${exitRes.code}: ${Buffer.concat(errChunks).toString('utf8')}`);
+
+            for (const p of [workTmp, ciWork, ...ciTmpDirs]) {
+              assert.ok(!fs.existsSync(p), `${mode}: leaked scratch dir after signal storm: ${p}`);
+            }
+            if (mode === 'unset_tmp') {
+              assert.deepEqual(fs.readdirSync(cacheDir).sort(), ['keep-sentinel']);
+              assert.equal(fs.readFileSync(path.join(cacheDir, 'keep-sentinel', 'ok.txt'), 'utf8'), 'keep\n');
+            } else {
+              assert.deepEqual(fs.readdirSync(adoptedTmp).sort(), ['output.fifo']);
+              assert.equal(fs.readFileSync(path.join(adoptedTmp, 'output.fifo'), 'utf8'), 'keep-fifo\n');
+              if (fs.existsSync(cacheDir)) {
+                const leakedCi = fs.readdirSync(cacheDir).filter((e) => e.startsWith('omadesign-ci-tmp.'));
+                assert.deepEqual(leakedCi, [], `${mode}: unexpected omadesign-ci-tmp.* in cache`);
+              }
+            }
+          } finally {
+            try {
+              fs.writeFileSync(`${stormDoneFile}.tmp`, '1\n');
+              fs.renameSync(`${stormDoneFile}.tmp`, stormDoneFile);
+            } catch {
+              // ignore
+            }
+            try {
+              process.kill(-child.pid, 'SIGKILL');
+            } catch {
+              // already exited
+            }
+            for (const d of roExtra) {
+              try {
+                if (fs.existsSync(d)) fs.chmodSync(d, 0o700);
+              } catch {
+                // ignore
+              }
+            }
           }
         }
+
+        // Mode 1: unset TMPDIR (non-empty 0500 subdirs in BOTH CI_WORK/tmp and CI_TMPDIR; keep-sentinel intact)
+        const homeUnset = path.join(root, 'sig-home-unset');
+        fs.mkdirSync(path.join(homeUnset, '.cache', 'keep-sentinel'), { recursive: true });
+        fs.writeFileSync(path.join(homeUnset, '.cache', 'keep-sentinel', 'ok.txt'), 'keep\n');
+        await runSignalStorm('unset_tmp', { sigHome: homeUnset, adoptedTmp: undefined });
+
+        // Mode 2: in-HOME adopted TMPDIR (non-empty 0500 subdir in CI_WORK/tmp; output.fifo sentinel intact)
+        const homeAdopted = path.join(root, 'sig-home-adopted');
+        const adoptedTmp = path.join(homeAdopted, 'tmp');
+        fs.mkdirSync(adoptedTmp, { recursive: true });
+        fs.writeFileSync(path.join(adoptedTmp, 'output.fifo'), 'keep-fifo\n');
+        await runSignalStorm('adopted_tmp', { sigHome: homeAdopted, adoptedTmp });
       });
     }),
   ]);
