@@ -62,6 +62,7 @@ while IFS= builtin read -r _fleet_ci_fn; do
 done < <(builtin compgen -A function || builtin true)
 builtin wait "$!" 2>/dev/null || builtin true
 builtin unset -v -- _fleet_ci_fn
+builtin export -n -- IFS 2>/dev/null || builtin true
 IFS=$' \t\n'
 builtin set -euo pipefail
 _fleet_ci_env_bin=""
@@ -104,7 +105,7 @@ builtin unset -v -- CDPATH BASH_ENV ENV GLOBIGNORE FUNCNEST EXECIGNORE BASH_COMP
   env_strict env_skip_gitleaks env_require_gitleaks env_require_inkscape \
   env_oma_require_inkscape env_clippy_deny_warnings env_cargo_offline env_temp_clone \
   avail_mb old_umask tmp_fs tmp_canon cache_canon cache_dir use_caller_tmp \
-  _mk_dir _mk_rc _py_rc _active_repo stages_run IN_GIT_REPO \
+  _mk_dir _mk_rc _mk_canon _py_rc _active_repo stages_run IN_GIT_REPO \
   SCRIPT_SOURCE INVOKED_SCRIPT SCRIPT_PARENT INVOKED_PARENT \
   SCRIPT_DIR INVOKED_DIR SCRIPT_REPO_PARENT SCRIPT_REPO_DIR CANON_HOME REPO_DIR \
   FIND_PRUNE_ARGS cargo_lock_args clippy_tail FFI_CRATES DOMAIN_CRATES CLIPPY_OTHER_CRATES \
@@ -112,7 +113,8 @@ builtin unset -v -- CDPATH BASH_ENV ENV GLOBIGNORE FUNCNEST EXECIGNORE BASH_COMP
   INKSCAPE_SKIP_TEST engine_test_extra mjs \
   READLINK_BIN PYTHON_BIN PYTHON3_BIN ENV_BIN FIND_BIN MKTEMP_BIN DIRNAME_BIN STAT_BIN \
   GIT_BIN GITLEAKS_BIN BASH_BIN SH_BIN CARGO_BIN RUSTC_BIN NODE_BIN \
-  _fleet_ci_fd0 _fleet_ci_fd1 _fleet_ci_fd2 _fleet_ci_fd2_closed
+  _fleet_ci_fd0 _fleet_ci_fd1 _fleet_ci_fd2 _fleet_ci_fd2_closed \
+  _fleet_ci_fn _fleet_ci_env _fleet_ci_env_bin
 for _ci_var in \
   "${!GIT_@}" \
   "${!GITLEAKS_@}" \
@@ -599,33 +601,45 @@ MKTEMP_BIN="$(resolve_nonshim mktemp)" || die "Required tool not found on PATH: 
 DIRNAME_BIN="$(resolve_nonshim dirname)" || die "Required tool not found on PATH: dirname"
 STAT_BIN="$(resolve_nonshim stat || true)"
 
-# Validate directory paths via Python (trailing-slash, lstat('/sym/.'), newline,
-# writability, and ancestor-symlink safe; uses direct os.write on stderr so
-# Bash 5.3 $(...) O_RDONLY FD 2 never triggers CPython exit 120).
+# Validate directory paths via Python (trailing-slash, lstat('/sym/.'), '..'
+# symlink-traversal, newline, writability, and ancestor-symlink safe; uses direct
+# os.write(2, ...) + warnings.showwarning direct-FD-2 hook so 2>&- (EBADF) or
+# broken-pipe (EPIPE) stderr never triggers CPython exit 120).
 # mode=absdir: require absolute, non-'/', no '.'/'..', non-symlink existing dir, canonical != '/'.
 # mode=tmpdir: require absolute, non-'/', no '.'/'..', zero symlink components anywhere, writable existing dir.
-# mode=dir:    require non-empty, non-'/', no '.' symlink bypass, target non-symlink existing dir, canonical != '/'.
+# mode=dir:    require non-empty, non-'/', no '.' or non-leading '..' symlink bypass, target non-symlink existing dir, canonical != '/'.
 validate_dir_py() {
   local mode="$1" raw="$2" label="$3"
   "$PYTHON_BIN" -I -B - "$mode" "$raw" "$label" <<'PY'
 import os
 import stat
 import sys
+import warnings
 
 
 def err_write(msg):
-    if sys.stderr is None:
-        return
     try:
-        fd = sys.stderr.fileno()
         view = memoryview(msg.encode("utf-8", "replace"))
         while view:
-            n = os.write(fd, view)
+            n = os.write(2, view)
             if n <= 0:
                 break
             view = view[n:]
-    except (OSError, ValueError, AttributeError):
+    except OSError:
         pass
+
+
+_orig_showwarning = warnings.showwarning
+
+
+def _showwarning(message, category, filename, lineno, file=None, line=None):
+    if file is None:
+        err_write(warnings.formatwarning(message, category, filename, lineno, line))
+    else:
+        _orig_showwarning(message, category, filename, lineno, file=file, line=line)
+
+
+warnings.showwarning = _showwarning
 
 
 def fail(msg):
@@ -688,10 +702,19 @@ elif mode in ("absdir", "dir"):
         if os.path.isabs(trimmed):
             if "." in parts:
                 fail(f"refusing '.' component in {label}: {raw}")
+            if ".." in parts:
+                fail(f"refusing '..' component in {label}: {raw}")
         elif trimmed != ".":
             check_parts = parts[1:] if parts and parts[0] == "." else parts
             if "." in check_parts:
                 fail(f"refusing '.' component in {label}: {raw}")
+            seen_non_dotdot = False
+            for part in check_parts:
+                if part == "..":
+                    if seen_non_dotdot:
+                        fail(f"refusing '..' component in {label}: {raw}")
+                else:
+                    seen_non_dotdot = True
     try:
         st = os.lstat(trimmed)
     except OSError as exc:
@@ -826,11 +849,15 @@ if (( use_caller_tmp == 0 )); then
     || -L "$_mk_dir" ]]; then
     die "Failed to create private temporary directory"
   fi
-  if [[ "$_mk_dir" == "$REPO_DIR" || "$_mk_dir" == "$REPO_DIR/"* ]]; then
-    die "Refusing TMPDIR inside repository directory: $_mk_dir (repo: $REPO_DIR)"
+  _py_rc=0
+  _mk_canon="$(validate_dir_py tmpdir "$_mk_dir" "temporary directory")" || _py_rc=$?
+  (( _py_rc == 0 )) || exit "$_py_rc"
+  [[ "$_mk_canon" == "$_mk_dir" ]] || die "Failed to validate private temporary directory: $_mk_dir"
+  if [[ "$_mk_dir" == "$REPO_DIR" || "$_mk_dir" == "$REPO_DIR/"* || "$REPO_DIR" == "$_mk_dir/"* ]]; then
+    die "Refusing TMPDIR overlapping repository directory: $_mk_dir (repo: $REPO_DIR)"
   fi
   CI_TMPDIR="$_mk_dir"
-  builtin unset -v -- _mk_dir _mk_rc
+  builtin unset -v -- _mk_dir _mk_rc _mk_canon _py_rc
   BASE_TMPDIR="$CI_TMPDIR"
 fi
 if [[ "$BASE_TMPDIR" == "$REPO_DIR" || "$BASE_TMPDIR" == "$REPO_DIR/"* ]]; then
@@ -853,12 +880,22 @@ if (( _mk_rc != 0 )) \
   umask "$old_umask"
   die "Failed to create private CI work directory"
 fi
-if [[ "$_mk_dir" == "$REPO_DIR" || "$_mk_dir" == "$REPO_DIR/"* ]]; then
+_py_rc=0
+_mk_canon="$(validate_dir_py tmpdir "$_mk_dir" "CI work directory")" || _py_rc=$?
+if (( _py_rc != 0 )); then
   umask "$old_umask"
-  die "Refusing CI work directory inside repository directory: $_mk_dir (repo: $REPO_DIR)"
+  exit "$_py_rc"
+fi
+if [[ "$_mk_canon" != "$_mk_dir" ]]; then
+  umask "$old_umask"
+  die "Failed to validate private CI work directory: $_mk_dir"
+fi
+if [[ "$_mk_dir" == "$REPO_DIR" || "$_mk_dir" == "$REPO_DIR/"* || "$REPO_DIR" == "$_mk_dir/"* ]]; then
+  umask "$old_umask"
+  die "Refusing CI work directory overlapping repository directory: $_mk_dir (repo: $REPO_DIR)"
 fi
 CI_WORK="$_mk_dir"
-builtin unset -v -- _mk_dir _mk_rc _py_rc
+builtin unset -v -- _mk_dir _mk_rc _mk_canon _py_rc
 mkdir -p -m 700 -- \
   "$CI_WORK/tmp" \
   "$CI_WORK/wt-scan" \
@@ -993,8 +1030,9 @@ check_no_gitleaks_overrides() {
 # Stage working-tree or non-git files into $CI_WORK/wt-scan using strict dual-dir_fd
 # + O_NOFOLLOW + O_NONBLOCK traversal on BOTH source and destination, failing closed
 # on ALL symlinks (leaf, broken, ancestor), FIFOs/non-regular files, '..' traversal,
-# absolute paths, symlink escapes, and inode swaps. Uses direct os.write on stderr so
-# Bash 5.3 $(...) O_RDONLY FD 2 never triggers CPython exit 120.
+# absolute paths, symlink escapes, and inode swaps. Uses direct os.write(2, ...) +
+# warnings.showwarning direct-FD-2 hook so 2>&- (EBADF) or broken-pipe (EPIPE)
+# stderr never triggers CPython exit 120.
 copy_for_scan_batch() {
   local mode="$1"
   local tracked_list="$2"
@@ -1005,21 +1043,32 @@ import os
 import shutil
 import stat
 import sys
+import warnings
 
 
 def err_write(msg):
-    if sys.stderr is None:
-        return
     try:
-        fd = sys.stderr.fileno()
         view = memoryview(msg.encode("utf-8", "replace"))
         while view:
-            n = os.write(fd, view)
+            n = os.write(2, view)
             if n <= 0:
                 break
             view = view[n:]
-    except (OSError, ValueError, AttributeError):
+    except OSError:
         pass
+
+
+_orig_showwarning = warnings.showwarning
+
+
+def _showwarning(message, category, filename, lineno, file=None, line=None):
+    if file is None:
+        err_write(warnings.formatwarning(message, category, filename, lineno, line))
+    else:
+        _orig_showwarning(message, category, filename, lineno, file=file, line=line)
+
+
+warnings.showwarning = _showwarning
 
 
 def fail(msg):

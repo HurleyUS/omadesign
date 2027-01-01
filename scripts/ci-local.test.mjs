@@ -2010,7 +2010,7 @@ test('ci-local.sh pre-set BASH_FUNC_* scrub, Bash 5.3 FD-preserving unset BASH_X
       'import fcntl, os, sys',
       'banned_dirs = set(sys.argv[1:3])',
       'banned_exact = {',
-      '  "POSIXLY_CORRECT", "TMOUT", "SHELLOPTS", "BASHOPTS",',
+      '  "POSIXLY_CORRECT", "TMOUT", "SHELLOPTS", "BASHOPTS", "IFS",',
       '  "GLOBIGNORE", "FUNCNEST", "EXECIGNORE", "BASH_COMPAT", "BASH_XTRACEFD", "PS4",',
       '  "TAR_OPTIONS", "UNZIP", "UNZIPOPT", "GZIP", "BZIP", "BZIP2",',
       '  "XZ_OPT", "XZ_DEFAULTS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION", "_ci_var",',
@@ -2021,6 +2021,7 @@ test('ci-local.sh pre-set BASH_FUNC_* scrub, Bash 5.3 FD-preserving unset BASH_X
       '  "CARGO", "CARGO_ENCODED_RUSTFLAGS", "CARGO_HTTP_PROXY",',
       '  "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTDOCFLAGS",',
       '  "CI_WORK", "CI_TMPDIR", "CLEANUP_DONE", "BASE_TMPDIR", "EMPTY_IGNORE",',
+      '  "_mk_dir", "_mk_rc", "_mk_canon", "_py_rc",',
       '  "STRICT", "SKIP_GITLEAKS", "REQUIRE_GITLEAKS", "REPO_DIR",',
       '  "SCRIPT_SOURCE", "INVOKED_SCRIPT", "SCRIPT_DIR", "INVOKED_DIR",',
       '  "FIND_PRUNE_ARGS", "FFI_CRATES", "DOMAIN_CRATES", "INKSCAPE_SKIP_TEST", "crate",',
@@ -2874,6 +2875,72 @@ function runGuarded({ cmd, cwd, env, closeFds = [], timeoutMs = 15000 }) {
   });
 }
 
+const GUARDED_EPIPE_RUNNER_PY = `
+import json, os, signal, subprocess, sys
+
+cfg = json.loads(sys.argv[1])
+r_fd, w_fd = os.pipe()
+os.close(r_fd)
+
+def _preexec():
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+
+try:
+    proc = subprocess.Popen(
+        cfg["cmd"],
+        cwd=cfg["cwd"],
+        env=cfg["env"],
+        stdin=subprocess.DEVNULL,
+        stderr=w_fd,
+        close_fds=True,
+        preexec_fn=_preexec,
+    )
+    os.close(w_fd)
+    w_fd = -1
+    rc = proc.wait()
+finally:
+    if w_fd >= 0:
+        os.close(w_fd)
+if rc < 0:
+    os.kill(os.getpid(), -rc)
+sys.exit(rc)
+`;
+
+function runGuardedEpipe({ cmd, cwd, env, timeoutMs = 15000 }) {
+  return new Promise((resolve) => {
+    const payload = JSON.stringify({ cmd, cwd, env });
+    const child = spawn(REAL_PYTHON3, ['-I', '-B', '-c', GUARDED_EPIPE_RUNNER_PY, payload], {
+      cwd,
+      env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const outChunks = [];
+    const errChunks = [];
+    let timedOut = false;
+    child.stdout.on('data', (c) => outChunks.push(c));
+    child.stderr.on('data', (c) => errChunks.push(c));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // already exited
+      }
+    }, timeoutMs);
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({
+        code,
+        signal,
+        timedOut,
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+      });
+    });
+  });
+}
+
 function makeDecoyDir(dir, hitsFile, tag, tools) {
   fs.mkdirSync(dir, { recursive: true });
   for (const tool of tools) {
@@ -2916,6 +2983,11 @@ test('ci-local.sh fleet-ci ae172bd1 + BASH_FUNC_break%% rollout hardening: FD-2/
       const fd2InitIdx = src.indexOf('_fleet_ci_fd2_closed=0');
       const fdinfoIdx = src.indexOf('/proc/self/fdinfo/2');
       const xtraceIdx = src.indexOf('if [[ -n "${BASH_XTRACEFD+x}" ]]');
+      const compgenDoneIdx = src.indexOf('done < <(builtin compgen -A function || builtin true)');
+      const compgenUnsetFnIdx = src.indexOf('builtin unset -v -- _fleet_ci_fn\n', compgenDoneIdx);
+      const exportNoIfsIdx = src.indexOf('builtin export -n -- IFS 2>/dev/null || builtin true');
+      const ifsResetIdx = src.indexOf("IFS=$' \\t\\n'");
+      const setStrictIdx = src.indexOf('builtin set -euo pipefail');
       const envCheckIdx = src.indexOf('_fleet_ci_env_bin=""');
       const envDoneIdx = src.indexOf('done < <("$_fleet_ci_env_bin" -0)');
       const envWaitIdx = src.indexOf('builtin wait "$!"', envDoneIdx);
@@ -2930,6 +3002,11 @@ test('ci-local.sh fleet-ci ae172bd1 + BASH_FUNC_break%% rollout hardening: FD-2/
         ['_fleet_ci_fd2_closed=0', fd2InitIdx],
         ['/proc/self/fdinfo/2', fdinfoIdx],
         ['BASH_XTRACEFD', xtraceIdx],
+        ['compgen done', compgenDoneIdx],
+        ['unset _fleet_ci_fn', compgenUnsetFnIdx],
+        ['export -n -- IFS', exportNoIfsIdx],
+        ['IFS reset', ifsResetIdx],
+        ['set -euo pipefail', setStrictIdx],
         ['env -0 init', envCheckIdx],
         ['env -0 done', envDoneIdx],
         ['env -0 wait', envWaitIdx],
@@ -3017,38 +3094,72 @@ test('ci-local.sh fleet-ci ae172bd1 + BASH_FUNC_break%% rollout hardening: FD-2/
         if (i >= startupEndLineIdx) {
           shellLinesAfterStartup.push({ lineNo: i + 1, text: ln });
         }
-        // Check EVERY shell >&2 line (excluding comments, 2>&1, 9>&2, and FD-save exec redirections)
+        // Check EVERY shell >&2 line (matching fleet-ci Section 9e: excluding comments, 9>&2, {_fleet_ci_fd2}>&2, 2>&1, 2>&-)
         const trimmed = ln.trim();
-        if (!trimmed.startsWith('#') && /(^|[^0-9])>&2(\s|$)/.test(trimmed)) {
-          assert.ok(
-            trimmed.includes('|| true') || trimmed.includes('|| builtin true'),
+        if (
+          !trimmed.startsWith('#') &&
+          trimmed.includes('>&2') &&
+          !/\b9>&2\b|\{_fleet_ci_fd2\}>&2|2>&1|2>&-/.test(trimmed)
+        ) {
+          assert.match(
+            trimmed,
+            /\|\|\s*(builtin\s+)?true\b/,
             `Line ${i + 1} has unguarded >&2 diagnostic: ${trimmed}`,
           );
         }
       }
 
-      // Zero post-startup process substitutions (<( or >() anywhere in shell lines
+      // Zero post-startup process substitutions (<( or >() and zero inline python -c invocations anywhere in shell lines
       for (const { lineNo, text } of shellLinesAfterStartup) {
         const trimmed = text.trim();
         if (trimmed.startsWith('#')) continue;
         assert.doesNotMatch(trimmed, /[<>]\(/, `Post-startup process substitution at line ${lineNo}: ${trimmed}`);
+        assert.doesNotMatch(trimmed, /\b(python3?|PYTHON_BIN|PYTHON3_BIN)\b[^\n]*\s-c\b/, `Unexpected inline python -c at line ${lineNo}: ${trimmed}`);
       }
 
-      // Every inline Python heredoc must use direct os.write(sys.stderr.fileno(), ...) and zero sys.stderr.write
-      assert.ok(pyHeredocs.length >= 2, `Expected >=2 PY heredocs, found ${pyHeredocs.length}`);
+      // Every inline Python heredoc (exactly 2: validate_dir_py & copy_for_scan_batch) must use direct os.write(2, ...),
+      // contain ZERO sys.stderr references, and install the 3fed0a7 warnings.showwarning direct-FD-2 hook.
+      assert.equal(pyHeredocs.length, 2, `Expected exactly 2 PY heredocs, found ${pyHeredocs.length}`);
       for (let idx = 0; idx < pyHeredocs.length; idx++) {
         const py = pyHeredocs[idx];
-        assert.ok(py.includes('os.write(') && py.includes('sys.stderr.fileno()'), `PY heredoc #${idx + 1} missing direct os.write(sys.stderr.fileno(), ...)`);
-        assert.ok(!py.includes('sys.stderr.write'), `PY heredoc #${idx + 1} must not call sys.stderr.write`);
-        assert.ok(!py.includes('file=sys.stderr'), `PY heredoc #${idx + 1} must not use file=sys.stderr`);
+        assert.ok(py.includes('os.write(2,'), `PY heredoc #${idx + 1} missing direct os.write(2, ...)`);
+        assert.ok(!py.includes('sys.stderr'), `PY heredoc #${idx + 1} must contain zero sys.stderr references`);
+        assert.ok(py.includes('import warnings'), `PY heredoc #${idx + 1} missing import warnings`);
+        assert.ok(py.includes('warnings.showwarning = _showwarning'), `PY heredoc #${idx + 1} missing warnings.showwarning = _showwarning hook`);
+        assert.ok(py.includes('err_write(warnings.formatwarning('), `PY heredoc #${idx + 1} missing err_write(warnings.formatwarning(...)) hook`);
       }
 
-      // is_valid_nonshim_bin dot/dotdot check, INVOKED_SCRIPT $0 guard, direct-child _mk_dir checks, hoisted bootstrap_path
+      // validate_dir_py mode=dir '..' symlink-traversal closure (absolute '..' + relative seen_non_dotdot)
+      assert.ok(
+        pyHeredocs[0].includes('if ".." in parts:') && pyHeredocs[0].includes('seen_non_dotdot'),
+        'validate_dir_py missing mode=dir .. symlink-traversal closure',
+      );
+
+      // Post-startup static scrub covers _mk_canon and _fleet_ci_fn/_env/_env_bin; GIT_BIN /*/* guard present
+      const postScrubIdx = src.indexOf('builtin unset -v -- CDPATH');
+      assert.ok(postScrubIdx > startupEndIdx, 'missing post-startup static builtin unset -v scrub');
+      const postScrubBlock = src.slice(postScrubIdx, src.indexOf('for _ci_var in', postScrubIdx));
+      for (const v of ['_mk_dir', '_mk_rc', '_mk_canon', '_py_rc', '_fleet_ci_fn', '_fleet_ci_env', '_fleet_ci_env_bin']) {
+        assert.ok(postScrubBlock.includes(v), `post-startup static scrub missing ${v}`);
+      }
+      assert.ok(src.includes('[[ -n "$GIT_BIN" && "$GIT_BIN" == /*/* ]]'), 'missing GIT_BIN /*/* guard in run_gitleaks_git');
+
+      // is_valid_nonshim_bin dot/dotdot check, INVOKED_SCRIPT $0 guard, direct-child + _mk_canon + bidirectional _mk_dir checks, hoisted bootstrap_path
       assert.ok(src.includes('[[ "${p_norm}/" != *"/./"* && "${p_norm}/" != *"/../"* ]] || return 1'), 'is_valid_nonshim_bin missing /./ and /../ guard');
       assert.ok(src.includes('INVOKED_SCRIPT="${0:-}"'), 'missing INVOKED_SCRIPT $0 guard');
       assert.ok(src.includes('[[ "$INVOKED_DIR" == "$SCRIPT_DIR" ]]'), 'missing INVOKED_DIR == SCRIPT_DIR guard');
       assert.ok(src.includes('!= "$cache_canon/omadesign-ci-tmp."?*'), 'missing direct-child post-mktemp check for CI_TMPDIR');
       assert.ok(src.includes('!= "$BASE_TMPDIR/omadesign-ci-work."?*'), 'missing direct-child post-mktemp check for CI_WORK');
+      assert.equal(
+        (src.match(/_mk_canon="\$\(validate_dir_py tmpdir "\$_mk_dir"/g) || []).length,
+        2,
+        'expected exact count === 2 for _mk_canon validate_dir_py tmpdir checks (CI_TMPDIR & CI_WORK)',
+      );
+      assert.equal(
+        (src.match(/\|\| "\$REPO_DIR" == "\$_mk_dir\/"\*/g) || []).length,
+        2,
+        'expected exact count === 2 for bidirectional _mk_dir repo-overlap checks (CI_TMPDIR & CI_WORK)',
+      );
 
       const bootCallIdx = src.indexOf('\nbootstrap_path\n');
       const cliLoopIdx = src.indexOf('while (( $# > 0 )); do');
@@ -3208,6 +3319,8 @@ print("FD2_LEAKED:" + os.readlink("/proc/self/fd/2"))
           path.join(catPyBin, 'cat'),
           `#!${REAL_PYTHON3}
 import fcntl, os, sys
+if "IFS" in os.environ:
+    sys.exit(96)
 if sys.stderr is not None:
     sys.exit(91)
 try:
@@ -3242,6 +3355,7 @@ os.execv(${JSON.stringify(REAL_CAT)}, [${JSON.stringify(REAL_CAT)}] + sys.argv[1
               PATH: `${catPyBin}:/usr/bin:/bin`,
               LANG: 'C.UTF-8',
               LC_ALL: 'C.UTF-8',
+              IFS: 'a:e:',
               SHELLOPTS: 'errexit:nounset:pipefail:allexport:noclobber:noglob',
               BASHOPTS: 'varredir_close:bash_source_fullpath:cdable_vars',
               BASH_XTRACEFD: xfd,
@@ -3266,6 +3380,8 @@ os.execv(${JSON.stringify(REAL_CAT)}, [${JSON.stringify(REAL_CAT)}] + sys.argv[1
           path.join(cargoPyBin, 'cargo'),
           `#!${REAL_PYTHON3}
 import fcntl, os, sys
+if "IFS" in os.environ:
+    sys.exit(96)
 a1 = sys.argv[1] if len(sys.argv) > 1 else ""
 a2 = sys.argv[2] if len(sys.argv) > 2 else ""
 if a1 == "--version":
@@ -3320,6 +3436,7 @@ sys.exit(0)
               binDir: cargoPyBin,
               repoDir,
               extra: {
+                IFS: 'a:e:',
                 SHELLOPTS: 'errexit:nounset:pipefail:allexport:noclobber:noglob',
                 BASHOPTS: 'varredir_close:bash_source_fullpath',
                 BASH_XTRACEFD: xfd,
@@ -3862,12 +3979,26 @@ exec ${JSON.stringify(REAL_GIT)} "$@"
         assert.match(relBsfRes.stdout, /ALL STAGES PASSED/);
         assert.deepEqual(fs.readdirSync(tmpDir), []);
 
-        // 9) Hostile mktemp post-creation direct-child validation & sentinel preservation (both CI_TMPDIR and CI_WORK)
+        // 9) Hostile mktemp post-creation direct-child & _mk_canon validation & sentinel preservation (both CI_TMPDIR and CI_WORK)
         const mkBin = path.join(root, 'hostile-mktemp-bin');
+        const mkCountFile = path.join(root, 'hostile-mktemp.count');
         createStubToolchain(mkBin, { includeMktemp: false, includeSystemCoreutils: true });
         writeExecutable(
           path.join(mkBin, 'mktemp'),
           `#!${REAL_BASH}
+set -euo pipefail
+n=0
+if [[ -f ${JSON.stringify(mkCountFile)} ]]; then
+  read -r n < ${JSON.stringify(mkCountFile)} || n=0
+fi
+n=$((n + 1))
+printf '%d\\n' "$n" > ${JSON.stringify(mkCountFile)}
+if [[ "\${HOSTILE_MKTEMP_MODE:-}" == "fail_after_create" ]]; then
+  mkdir -p -m 700 -- "\${HOSTILE_MKTEMP_OUT}"
+  printf 'preserve-failrc\\n' > "\${HOSTILE_MKTEMP_OUT}/keep.txt"
+  printf '%s\\n' "\${HOSTILE_MKTEMP_OUT}"
+  exit 1
+fi
 printf '%s\\n' "\${HOSTILE_MKTEMP_OUT}"
 exit 0
 `,
@@ -3893,41 +4024,83 @@ exit 0
           const symMatch = path.join(c.parent, `${c.prefix}sym123`);
           const nestedParent = path.join(c.parent, `${c.prefix}nest123`);
           const nestedChild = path.join(nestedParent, 'nested');
+          const pX = path.join(c.parent, `${c.prefix}x`);
+          const pNl = path.join(c.parent, `${c.prefix}a\nb`);
+          const pFail = path.join(c.parent, `${c.prefix}failrc`);
+          const pRo = path.join(c.parent, `${c.prefix}ro0500`);
+
           fs.mkdirSync(wrongSib, { recursive: true });
           fs.writeFileSync(path.join(wrongSib, 'keep.txt'), 'preserve-sib\n');
           fs.symlinkSync(mkSentOutside, symMatch);
           fs.mkdirSync(nestedChild, { recursive: true });
           fs.writeFileSync(path.join(nestedChild, 'keep.txt'), 'preserve-nested\n');
+          fs.mkdirSync(pX, { recursive: true });
+          fs.mkdirSync(pNl, { recursive: true });
+          fs.writeFileSync(path.join(pNl, 'keep.txt'), 'preserve-nl\n');
+          fs.mkdirSync(pRo, { recursive: true, mode: 0o700 });
+          fs.writeFileSync(path.join(pRo, 'keep.txt'), 'preserve-ro0500\n');
+          fs.chmodSync(pRo, 0o500);
 
-          for (const [kind, fakeOut] of [
-            ['out-of-parent', mkSentOutside],
-            ['wrong-prefix-sibling', wrongSib],
-            ['matching-prefix-symlink', symMatch],
-            ['matching-prefix-nested', nestedChild],
-          ]) {
-            const mkRes = await runGuarded({
-              cmd: [REAL_BASH, '--', CI_LOCAL],
-              cwd: repoDir,
-              env: buildCleanEnv({
-                homeDir: mkHome,
-                tmpDir: c.tmpArg,
-                binDir: mkBin,
-                repoDir,
-                includeSystemPath: false,
-                extra: { HOSTILE_MKTEMP_OUT: fakeOut },
-              }),
-            });
-            assert.equal(mkRes.code, 1, `hostile mktemp ${c.label} (${kind}) expected rc=1: ${mkRes.stdout}${mkRes.stderr}`);
-            assert.match(mkRes.stderr, c.errRe, `hostile mktemp ${c.label} (${kind}) unexpected stderr: ${mkRes.stderr}`);
+          try {
+            const subCases = [
+              ['out-of-parent', 'normal', mkSentOutside, c.errRe],
+              ['wrong-prefix-sibling', 'normal', wrongSib, c.errRe],
+              ['matching-prefix-symlink', 'normal', symMatch, c.errRe],
+              ['trailing-slash-symlink', 'normal', `${symMatch}/`, c.errRe],
+              ['matching-prefix-nested', 'normal', nestedChild, c.errRe],
+              ['traversal', 'normal', `${pX}/../wrong-prefix-sentinel`, c.errRe],
+              ['embedded-newline', 'normal', pNl, c.errRe],
+              ['fail-after-create', 'fail_after_create', pFail, c.errRe],
+              ['unwritable-0500', 'normal', pRo, /is not readable\/writable\/searchable/],
+            ];
+            for (const [kind, mode, fakeOut, expectedErrRe] of subCases) {
+              fs.rmSync(mkCountFile, { force: true });
+              fs.rmSync(pFail, { recursive: true, force: true });
+              const mkRes = await runGuarded({
+                cmd: [REAL_BASH, '--', CI_LOCAL],
+                cwd: repoDir,
+                env: buildCleanEnv({
+                  homeDir: mkHome,
+                  tmpDir: c.tmpArg,
+                  binDir: mkBin,
+                  repoDir,
+                  includeSystemPath: false,
+                  extra: { HOSTILE_MKTEMP_MODE: mode, HOSTILE_MKTEMP_OUT: fakeOut },
+                }),
+              });
+              assert.equal(mkRes.timedOut, false, `hostile mktemp ${c.label} (${kind}) timed out`);
+              assert.equal(mkRes.signal, null, `hostile mktemp ${c.label} (${kind}) killed by signal ${mkRes.signal}`);
+              assert.equal(mkRes.code, 1, `hostile mktemp ${c.label} (${kind}) expected rc=1: ${mkRes.stdout}${mkRes.stderr}`);
+              const mkCount = fs.existsSync(mkCountFile) ? fs.readFileSync(mkCountFile, 'utf8').trim() : '0';
+              assert.equal(mkCount, '1', `hostile mktemp ${c.label} (${kind}) vacuous: mktemp count=${mkCount} stderr=${mkRes.stderr}`);
+              assert.match(mkRes.stderr, expectedErrRe, `hostile mktemp ${c.label} (${kind}) unexpected stderr: ${mkRes.stderr}`);
+              if (kind === 'fail-after-create') {
+                assert.equal(
+                  fs.readFileSync(path.join(pFail, 'keep.txt'), 'utf8'),
+                  'preserve-failrc\n',
+                  `hostile mktemp ${c.label} (fail-after-create) improperly owned/deleted pFail!`,
+                );
+                fs.rmSync(pFail, { recursive: true, force: true });
+              }
+            }
+
+            // All sentinels MUST remain completely untouched (never deleted by EXIT cleanup trap!)
+            assert.equal(fs.readFileSync(path.join(mkSentOutside, 'keep.txt'), 'utf8'), 'preserve-outside\n');
+            assert.equal(fs.readFileSync(path.join(wrongSib, 'keep.txt'), 'utf8'), 'preserve-sib\n');
+            assert.equal(fs.readFileSync(path.join(nestedChild, 'keep.txt'), 'utf8'), 'preserve-nested\n');
+            assert.equal(fs.readFileSync(path.join(pNl, 'keep.txt'), 'utf8'), 'preserve-nl\n');
+            assert.equal(fs.readFileSync(path.join(pRo, 'keep.txt'), 'utf8'), 'preserve-ro0500\n');
+          } finally {
+            try {
+              fs.chmodSync(pRo, 0o700);
+            } catch {
+              // ignore
+            }
+            for (const p of [symMatch, wrongSib, nestedParent, pX, pNl, pFail, pRo]) {
+              fs.rmSync(p, { recursive: true, force: true });
+            }
           }
-
-          // All sentinels MUST remain completely untouched (never deleted by EXIT cleanup trap!)
-          assert.equal(fs.readFileSync(path.join(mkSentOutside, 'keep.txt'), 'utf8'), 'preserve-outside\n');
-          assert.equal(fs.readFileSync(path.join(wrongSib, 'keep.txt'), 'utf8'), 'preserve-sib\n');
-          assert.equal(fs.readFileSync(path.join(nestedChild, 'keep.txt'), 'utf8'), 'preserve-nested\n');
-          fs.rmSync(symMatch, { force: true });
-          fs.rmSync(wrongSib, { recursive: true, force: true });
-          fs.rmSync(nestedParent, { recursive: true, force: true });
+          assert.deepEqual(fs.readdirSync(c.parent), [], `hostile mktemp ${c.label} left entries in ${c.parent}`);
         }
       });
     }),
@@ -4232,7 +4405,10 @@ exec ${JSON.stringify(REAL_NODE)} "$@"
 import os, re, sys
 allow_cargo_home, allow_rustup_home = sys.argv[1:3]
 banned = {
-    "EXECIGNORE", "BASH_COMPAT", "_fleet_ci_fd0", "_fleet_ci_fd1", "_fleet_ci_fd2", "_fleet_ci_fd2_closed",
+    "IFS", "EXECIGNORE", "BASH_COMPAT",
+    "_fleet_ci_fd0", "_fleet_ci_fd1", "_fleet_ci_fd2", "_fleet_ci_fd2_closed",
+    "_fleet_ci_fn", "_fleet_ci_env", "_fleet_ci_env_bin",
+    "_mk_dir", "_mk_rc", "_mk_canon", "_py_rc",
     "CI_TMPDIR", "CI_WORK", "BASE_TMPDIR", "EMPTY_IGNORE", "CLEANUP_DONE", "IN_GIT_REPO", "STRICT",
     "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION",
     "FIND_PRUNE_ARGS", "FFI_CRATES", "DOMAIN_CRATES", "CLIPPY_OTHER_CRATES", "INKSCAPE_SKIP_TEST", "crate",
@@ -4282,12 +4458,20 @@ for k in ("TMPDIR", "TMP", "TEMP"):
         );
 
         const internalPoison = {
+          IFS: 'a:e:',
           EXECIGNORE: '*',
           BASH_COMPAT: '4.2',
           _fleet_ci_fd0: '99',
           _fleet_ci_fd1: '99',
           _fleet_ci_fd2: '99',
           _fleet_ci_fd2_closed: '1',
+          _fleet_ci_fn: 'bad_fn',
+          _fleet_ci_env: 'bad_env',
+          _fleet_ci_env_bin: '/bad/env',
+          _mk_dir: sentCiWork,
+          _mk_rc: '9',
+          _mk_canon: sentCiWork,
+          _py_rc: '9',
           TMP: '/bad/tmp',
           TEMP: '/bad/temp',
           CI_TMPDIR: sentCiTmp,
@@ -4590,4 +4774,569 @@ setTimeout(() => {}, 30000);
       });
     }),
   ]);
+});
+
+test('ci-local.sh fleet-ci 3fed0a7 (29c78c9 + warnings.showwarning + bidirectional _mk_dir) adversarial regressions', async (t) => {
+  await t.test('builtin export -n -- IFS positive control, unexported child IFS, and POSIXLY_CORRECT smuggling combo', async () => {
+    await withFixture(async ({ root, homeDir, tmpDir, repoDir }) => {
+      // Positive control: resetting IFS without `export -n -- IFS` leaves IFS exported in child os.environ
+      const ifsCtrl = await runGuarded({
+        cmd: [
+          REAL_BASH,
+          '-c',
+          `IFS=$' \\t\\n'; ${JSON.stringify(REAL_PYTHON3)} -I -B -c 'import os, sys; print("EXPORTED:" + repr(os.environ.get("IFS"))); sys.exit(0 if "IFS" in os.environ else 1)'`,
+        ],
+        cwd: root,
+        env: { PATH: '/usr/bin:/bin', IFS: 'a:e:' },
+      });
+      assert.equal(ifsCtrl.timedOut, false);
+      assert.equal(ifsCtrl.signal, null);
+      assert.equal(ifsCtrl.code, 0, `IFS export positive control failed: ${ifsCtrl.stdout}${ifsCtrl.stderr}`);
+      assert.match(ifsCtrl.stdout, /EXPORTED:/);
+
+      // Hardened ci-local.sh: caller-exported IFS="a:e:" is NOT exported to child processes while shell IFS is default
+      const ifsBin = path.join(root, 'ifs-bin');
+      const ifsProbeRan = path.join(root, 'ifs-probe.ran');
+      createStubToolchain(ifsBin);
+      const origCargo = fs.readFileSync(path.join(ifsBin, 'cargo'), 'utf8');
+      writeExecutable(
+        path.join(ifsBin, 'cargo'),
+        origCargo.replace(
+          '  *) exit 0 ;;',
+          () => `  test)
+    if [[ "$IFS" != $' \\t\\n' ]]; then
+      echo "BAD_SHELL_IFS" >&2
+      exit 91
+    fi
+    ${JSON.stringify(REAL_PYTHON3)} -I -B -c 'import os, sys; sys.exit(92 if "IFS" in os.environ else 0)'
+    : > ${JSON.stringify(ifsProbeRan)}
+    exit 0
+    ;;
+  *) exit 0 ;;`,
+        ),
+      );
+
+      const ifsRes = await runGuarded({
+        cmd: [REAL_BASH, '--', CI_LOCAL],
+        cwd: repoDir,
+        env: buildCleanEnv({
+          homeDir,
+          tmpDir,
+          binDir: ifsBin,
+          repoDir,
+          extra: { IFS: 'a:e:' },
+        }),
+        timeoutMs: 25000,
+      });
+      assert.equal(ifsRes.timedOut, false);
+      assert.equal(ifsRes.signal, null);
+      assert.equal(ifsRes.code, 0, `export -n -- IFS full run failed: ${ifsRes.stdout}\n${ifsRes.stderr}`);
+      assert.ok(fs.existsSync(ifsProbeRan), 'IFS child probe did not run');
+      assert.match(ifsRes.stdout, /ALL STAGES PASSED/);
+      assert.deepEqual(fs.readdirSync(tmpDir), [], 'IFS test leaked tmpDir');
+
+      // Combined POSIXLY_CORRECT (1 and "") + BASH_FUNC_my-cmd%% + exported IFS="a:e:" fails closed cleanly
+      for (const pc of ['1', '']) {
+        const smRes = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: repoDir,
+          env: buildCleanEnv({
+            homeDir,
+            tmpDir,
+            binDir: ifsBin,
+            repoDir,
+            extra: {
+              IFS: 'a:e:',
+              POSIXLY_CORRECT: pc,
+              'BASH_FUNC_my-cmd%%': '() { return 0; }',
+            },
+          }),
+        });
+        assert.equal(smRes.timedOut, false);
+        assert.equal(smRes.signal, null);
+        assert.equal(smRes.code, 1, `POSIXLY_CORRECT=${JSON.stringify(pc)} + IFS smuggle expected rc=1: ${smRes.stderr}`);
+        assert.match(smRes.stderr, /ERROR \[ci-local\]: refusing residual BASH_FUNC_\* environment variable: BASH_FUNC_my-cmd%%/);
+      }
+      assert.deepEqual(fs.readdirSync(tmpDir), [], 'POSIXLY_CORRECT+IFS test leaked tmpDir');
+    });
+  });
+
+  await t.test('CPython 120 direct os.write(2, ...) & warnings.showwarning direct-FD-2 under 2>&- (EBADF) & broken-pipe EPIPE (positive controls + end-to-end + extracted blocks)', async () => {
+    await withFixture(async ({ root, homeDir, tmpDir, binDir, repoDir }) => {
+      // 1) Positive controls proving CPython exits 120 on broken-pipe EPIPE & Bash 5.3 2>&- without direct-FD-2 hooks
+      const pcStderr = await runGuardedEpipe({
+        cmd: [
+          REAL_PYTHON3,
+          '-I',
+          '-B',
+          '-c',
+          'import sys\ntry:\n    sys.stderr.write("boom\\n")\n    sys.stderr.flush()\nexcept OSError:\n    pass\nsys.exit(1)',
+        ],
+        cwd: root,
+        env: { PATH: '/usr/bin:/bin' },
+      });
+      assert.equal(pcStderr.timedOut, false);
+      assert.equal(pcStderr.signal, null);
+      assert.equal(pcStderr.code, 120, `expected EPIPE sys.stderr.write positive control to exit 120, got ${pcStderr.code}`);
+
+      const pcWarn = await runGuardedEpipe({
+        cmd: [
+          REAL_PYTHON3,
+          '-I',
+          '-B',
+          '-c',
+          'import warnings\nwarnings.warn("boom-warn", UserWarning)\n',
+        ],
+        cwd: root,
+        env: { PATH: '/usr/bin:/bin' },
+      });
+      assert.equal(pcWarn.timedOut, false);
+      assert.equal(pcWarn.signal, null);
+      assert.equal(pcWarn.code, 120, `expected EPIPE warnings.warn() positive control to exit 120, got ${pcWarn.code}`);
+
+      const verOut = execFileSync(REAL_BASH, ['-c', 'printf "%s.%s\\n" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], {
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin' },
+      }).trim();
+      const [bMaj, bMin] = verOut.split('.').map(Number);
+      if (bMaj > 5 || (bMaj === 5 && bMin >= 3)) {
+        const pcCmdSub = path.join(root, 'pc-cmdsub-120.sh');
+        writeExecutable(
+          pcCmdSub,
+          `#!${REAL_BASH}\nexec 2>&-\nx="$(${JSON.stringify(REAL_PYTHON3)} -I -B -c 'import sys; sys.stderr.write("boom\\n"); sys.exit(1)')"\n`,
+        );
+        const pcFd2 = await runGuarded({
+          cmd: [REAL_BASH, '--', pcCmdSub],
+          cwd: root,
+          env: { PATH: '/usr/bin:/bin' },
+          closeFds: [2],
+        });
+        assert.equal(pcFd2.timedOut, false);
+        assert.equal(pcFd2.signal, null);
+        assert.equal(pcFd2.code, 120, `expected Bash 5.3 2>&- cmdsub sys.stderr positive control to exit 120, got ${pcFd2.code}`);
+      }
+
+      // 2) End-to-end ci-local.sh validate_dir_py error paths under broken-pipe EPIPE -> exact rc=1 (never 120)
+      const roCacheHome = path.join(root, 'epipe-ro-home');
+      fs.mkdirSync(path.join(roCacheHome, '.cache'), { recursive: true, mode: 0o700 });
+      fs.chmodSync(path.join(roCacheHome, '.cache'), 0o500);
+      try {
+        for (const [label, envObj] of [
+          ['TMPDIR=/', buildCleanEnv({ homeDir, tmpDir: '/', binDir, repoDir })],
+          ['FLEET_CI_REPO_DIR=/', buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: '/' })],
+          ['HOME=/', buildCleanEnv({ homeDir: '/', tmpDir, binDir, repoDir })],
+          ['0500 HOME/.cache', buildCleanEnv({ homeDir: roCacheHome, tmpDir: undefined, binDir, repoDir })],
+        ]) {
+          const epRes = await runGuardedEpipe({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: repoDir,
+            env: envObj,
+          });
+          assert.equal(epRes.timedOut, false, `EPIPE validate_dir_py ${label} timed out`);
+          assert.equal(epRes.signal, null, `EPIPE validate_dir_py ${label} signal=${epRes.signal}`);
+          assert.equal(epRes.code, 1, `EPIPE validate_dir_py ${label} expected rc=1 (not 120), got ${epRes.code}`);
+        }
+      } finally {
+        fs.chmodSync(path.join(roCacheHome, '.cache'), 0o700);
+      }
+
+      // 3) Silent verifying gitleaks stub (avoids Go gitleaks SIGPIPE under EPIPE) + non-git copy_for_scan_batch EPIPE error paths
+      const epipeBin = path.join(root, 'epipe-bin');
+      const epipeGlLog = path.join(root, 'epipe-gl.log');
+      createStubToolchain(epipeBin, { includeGitleaks: false });
+      writeExecutable(
+        path.join(epipeBin, 'gitleaks'),
+        `#!${REAL_PYTHON3}
+import os, sys
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+if mode == "dir":
+    scan_root = sys.argv[-1]
+    found = []
+    for dp, dns, fns in os.walk(scan_root, followlinks=False):
+        for n in dns + fns:
+            if os.path.islink(os.path.join(dp, n)):
+                sys.exit(97)
+        for fn in fns:
+            found.append(os.path.relpath(os.path.join(dp, fn), scan_root))
+    with open(${JSON.stringify(epipeGlLog)}, "w", encoding="utf-8") as f:
+        f.write("\\n".join(sorted(found)) + "\\n")
+elif mode == "git":
+    with open(${JSON.stringify(epipeGlLog)}, "a", encoding="utf-8") as f:
+        f.write("GIT_SCAN\\n")
+sys.exit(0)
+`,
+      );
+
+      // Non-git FIFO and external leaf symlink fail inside copy_for_scan_batch BEFORE gitleaks dir -> exact rc=1 (never 120/141/timeout)
+      const extSecret = path.join(root, 'epipe-ext.txt');
+      fs.writeFileSync(extSecret, 'outside\n');
+      for (const kind of ['fifo', 'symlink']) {
+        const ngRepo = path.join(root, `epipe-ng-${kind}`);
+        populateStubRepo(ngRepo);
+        if (kind === 'fifo') {
+          await execFile(REAL_MKFIFO, ['-m', '0600', path.join(ngRepo, 'pipe.fifo')]);
+        } else {
+          fs.symlinkSync(extSecret, path.join(ngRepo, 'leaf.link'));
+        }
+        fs.rmSync(epipeGlLog, { force: true });
+        const ngRes = await runGuardedEpipe({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: ngRepo,
+          env: buildCleanEnv({ homeDir, tmpDir, binDir: epipeBin, repoDir: ngRepo }),
+          timeoutMs: 25000,
+        });
+        assert.equal(ngRes.timedOut, false, `EPIPE non-git copy_for_scan_batch ${kind} hung!`);
+        assert.equal(ngRes.signal, null, `EPIPE non-git copy_for_scan_batch ${kind} signal=${ngRes.signal}`);
+        assert.equal(ngRes.code, 1, `EPIPE non-git copy_for_scan_batch ${kind} expected rc=1 (not 120), got ${ngRes.code}`);
+        assert.match(ngRes.stdout, /=== \[ci-local\] gitleaks secret scan ===/);
+        assert.ok(!fs.existsSync(epipeGlLog), `EPIPE non-git ${kind} should fail in copy_for_scan_batch before gitleaks dir runs`);
+        assert.deepEqual(fs.readdirSync(tmpDir), [], `EPIPE non-git ${kind} leaked tmpDir`);
+      }
+
+      // 4) Two separate clean EPIPE full runs:
+      //    (a) --skip-gitleaks (proves warn() + full pipeline under EPIPE -> rc=0)
+      //    (b) without --skip-gitleaks using silent verifying stub gitleaks on git repo with untracked file (proves copy_for_scan_batch stages & passes under EPIPE -> rc=0)
+      const skipEpipeRes = await runGuardedEpipe({
+        cmd: [REAL_BASH, '--', CI_LOCAL, '--skip-gitleaks'],
+        cwd: repoDir,
+        env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir }),
+        timeoutMs: 25000,
+      });
+      assert.equal(skipEpipeRes.timedOut, false);
+      assert.equal(skipEpipeRes.signal, null);
+      assert.equal(skipEpipeRes.code, 0, `EPIPE --skip-gitleaks clean run failed: ${skipEpipeRes.stdout}`);
+      assert.match(skipEpipeRes.stdout, /ALL STAGES PASSED/);
+      assert.deepEqual(fs.readdirSync(tmpDir), [], 'EPIPE --skip-gitleaks leaked tmpDir');
+
+      const untrackedProbe = path.join(repoDir, 'epipe-untracked-clean.txt');
+      fs.writeFileSync(untrackedProbe, 'clean untracked content\n');
+      fs.rmSync(epipeGlLog, { force: true });
+      try {
+        const stubEpipeRes = await runGuardedEpipe({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: repoDir,
+          env: buildCleanEnv({ homeDir, tmpDir, binDir: epipeBin, repoDir }),
+          timeoutMs: 25000,
+        });
+        assert.equal(stubEpipeRes.timedOut, false);
+        assert.equal(stubEpipeRes.signal, null);
+        assert.equal(stubEpipeRes.code, 0, `EPIPE silent-stub full run failed: ${stubEpipeRes.stdout}`);
+        assert.match(stubEpipeRes.stdout, /ALL STAGES PASSED/);
+        assert.ok(fs.existsSync(epipeGlLog), 'EPIPE silent-stub gitleaks did not run');
+        const glLogged = fs.readFileSync(epipeGlLog, 'utf8');
+        assert.match(glLogged, /epipe-untracked-clean\.txt/, `Expected staged untracked file in stub log:\n${glLogged}`);
+        assert.deepEqual(fs.readdirSync(tmpDir), [], 'EPIPE silent-stub run leaked tmpDir');
+      } finally {
+        fs.rmSync(untrackedProbe, { force: true });
+      }
+
+      // 5) 4-way extracted-block warnings.showwarning direct-FD-2 verification on BOTH verbatim <<'PY' heredocs
+      const ciSrc = fs.readFileSync(CI_LOCAL, 'utf8');
+      const pyBlocks = [...ciSrc.matchAll(/<<'PY'\n([\s\S]*?)\nPY\n/g)].map((m) => m[1]);
+      assert.equal(pyBlocks.length, 2, `Expected exactly 2 inline PY heredocs in ci-local.sh, got ${pyBlocks.length}`);
+
+      const wbRepo = path.join(root, 'warn-block-repo');
+      fs.mkdirSync(wbRepo, { recursive: true });
+      fs.writeFileSync(path.join(wbRepo, 'clean.txt'), 'ok\n');
+      const wbGoodNul = path.join(root, 'wb-good.nul');
+      const wbBadNul = path.join(root, 'wb-bad.nul');
+      fs.writeFileSync(wbGoodNul, 'clean.txt\0');
+      fs.writeFileSync(wbBadNul, '../escape.txt\0');
+      const wbScanDir = path.join(root, 'wb-scan');
+
+      const hookLine = 'warnings.showwarning = _showwarning';
+      const warnInject = `${hookLine}\nwarnings.warn("ci-local-direct-fd2-warn", UserWarning)`;
+      const delegInject = `${hookLine}\nimport io as _io\n_wbuf = _io.StringIO()\nwarnings.showwarning("explicit-file-target", UserWarning, "probe.py", 1, file=_wbuf)\nassert "explicit-file-target" in _wbuf.getvalue(), f"delegation failed: {_wbuf.getvalue()!r}"`;
+      const disableInject = `# disabled for positive control\nwarnings.warn("ci-local-direct-fd2-warn", UserWarning)`;
+
+      const blockSpecs = [
+        {
+          name: 'validate_dir_py',
+          code: pyBlocks[0],
+          happyArgs: () => ['dir', wbRepo, 'warn probe dir'],
+          failArgs: () => ['dir', '/', 'warn probe dir'],
+        },
+        {
+          name: 'copy_for_scan_batch',
+          code: pyBlocks[1],
+          happyArgs: () => {
+            fs.rmSync(wbScanDir, { recursive: true, force: true });
+            fs.mkdirSync(wbScanDir, { recursive: true, mode: 0o700 });
+            return ['nongit', wbRepo, wbScanDir, '', wbGoodNul];
+          },
+          failArgs: () => {
+            fs.rmSync(wbScanDir, { recursive: true, force: true });
+            fs.mkdirSync(wbScanDir, { recursive: true, mode: 0o700 });
+            return ['nongit', wbRepo, wbScanDir, '', wbBadNul];
+          },
+        },
+      ];
+
+      for (const spec of blockSpecs) {
+        assert.ok(spec.code.includes(hookLine), `${spec.name} missing '${hookLine}'`);
+        const disabledCode = spec.code.replace(hookLine, () => disableInject);
+        const hardenedCode = spec.code.replace(hookLine, () => warnInject);
+        const delegCode = spec.code.replace(hookLine, () => delegInject);
+        assert.notEqual(disabledCode, spec.code);
+        assert.notEqual(hardenedCode, spec.code);
+        assert.notEqual(delegCode, spec.code);
+
+        // (a) Positive control: without warnings.showwarning hook, warnings.warn() exits 120 under EPIPE!
+        const ctrl = await runGuardedEpipe({
+          cmd: [REAL_PYTHON3, '-I', '-B', '-c', disabledCode, ...spec.happyArgs()],
+          cwd: root,
+          env: { PATH: '/usr/bin:/bin' },
+        });
+        assert.equal(ctrl.timedOut, false);
+        assert.equal(ctrl.signal, null);
+        assert.equal(ctrl.code, 120, `${spec.name} unhooked warnings.warn() EPIPE positive control expected 120, got ${ctrl.code}`);
+
+        // (b) Hardened under EPIPE AND 2>&- (both happy path rc=0 and fail path rc=1; NEVER 120!)
+        for (const [pathKind, argsFn, expectedRc] of [
+          ['happy', spec.happyArgs, 0],
+          ['fail', spec.failArgs, 1],
+        ]) {
+          const ep = await runGuardedEpipe({
+            cmd: [REAL_PYTHON3, '-I', '-B', '-c', hardenedCode, ...argsFn()],
+            cwd: root,
+            env: { PATH: '/usr/bin:/bin' },
+          });
+          assert.equal(ep.timedOut, false);
+          assert.equal(ep.signal, null);
+          assert.equal(ep.code, expectedRc, `${spec.name} (${pathKind}) EPIPE expected rc=${expectedRc}, got ${ep.code}`);
+
+          const fd2 = await runGuarded({
+            cmd: [REAL_PYTHON3, '-I', '-B', '-c', hardenedCode, ...argsFn()],
+            cwd: root,
+            env: { PATH: '/usr/bin:/bin' },
+            closeFds: [2],
+          });
+          assert.equal(fd2.timedOut, false);
+          assert.equal(fd2.signal, null);
+          assert.equal(fd2.code, expectedRc, `${spec.name} (${pathKind}) 2>&- expected rc=${expectedRc}, got ${fd2.code}`);
+        }
+
+        // (c) Open FD 2 actually emits the formatted warning (proving direct-FD-2 emission, not silent drop)
+        const openRes = await runGuarded({
+          cmd: [REAL_PYTHON3, '-I', '-B', '-c', hardenedCode, ...spec.happyArgs()],
+          cwd: root,
+          env: { PATH: '/usr/bin:/bin' },
+        });
+        assert.equal(openRes.timedOut, false);
+        assert.equal(openRes.signal, null);
+        assert.equal(openRes.code, 0, `${spec.name} open FD-2 failed: ${openRes.stderr}`);
+        assert.match(openRes.stderr, /UserWarning: ci-local-direct-fd2-warn/, `${spec.name} did not emit warning to open FD 2: ${openRes.stderr}`);
+
+        // (d) Explicit file=io.StringIO() delegates cleanly to _orig_showwarning
+        const delRes = await runGuarded({
+          cmd: [REAL_PYTHON3, '-I', '-B', '-c', delegCode, ...spec.happyArgs()],
+          cwd: root,
+          env: { PATH: '/usr/bin:/bin' },
+        });
+        assert.equal(delRes.timedOut, false);
+        assert.equal(delRes.signal, null);
+        assert.equal(delRes.code, 0, `${spec.name} explicit file= delegation failed: ${delRes.stderr}`);
+      }
+    });
+  });
+
+  await t.test('bidirectional _mk_dir repo-overlap protection across BOTH CI_TMPDIR and CI_WORK sites (never deleting nested REPO_DIR)', async () => {
+    await withFixture(async ({ root }) => {
+      const ovBin = path.join(root, 'ov-mktemp-bin');
+      const ovCountFile = path.join(root, 'ov-mktemp.count');
+      createStubToolchain(ovBin, { includeMktemp: false, includeSystemCoreutils: true });
+      writeExecutable(
+        path.join(ovBin, 'mktemp'),
+        `#!${REAL_BASH}
+set -euo pipefail
+n=0
+if [[ -f ${JSON.stringify(ovCountFile)} ]]; then
+  read -r n < ${JSON.stringify(ovCountFile)} || n=0
+fi
+n=$((n + 1))
+printf '%d\\n' "$n" > ${JSON.stringify(ovCountFile)}
+printf '%s\\n' "\${HOSTILE_MKTEMP_OUT}"
+exit 0
+`,
+      );
+
+      const ovHome = path.join(root, 'ov-home');
+      const ovCache = path.join(ovHome, '.cache');
+      const ovTmp = path.join(ovHome, 'tmp');
+      fs.mkdirSync(ovCache, { recursive: true });
+      fs.mkdirSync(ovTmp, { recursive: true });
+
+      const sites = [
+        {
+          label: 'CI_TMPDIR',
+          parent: ovCache,
+          wrapName: 'omadesign-ci-tmp.wrap',
+          tmpArg: undefined,
+          errRe: /Refusing TMPDIR overlapping repository directory/,
+        },
+        {
+          label: 'CI_WORK',
+          parent: ovTmp,
+          wrapName: 'omadesign-ci-work.wrap',
+          tmpArg: ovTmp,
+          errRe: /Refusing CI work directory overlapping repository directory/,
+        },
+      ];
+
+      for (const s of sites) {
+        const wrapDir = path.join(s.parent, s.wrapName);
+        const nestedRepo = path.join(wrapDir, 'repo');
+        populateStubRepo(nestedRepo);
+        fs.writeFileSync(path.join(nestedRepo, 'keep-repo.txt'), `KEEP_${s.label}_REPO\n`);
+        await initGitRepo(nestedRepo);
+        fs.rmSync(ovCountFile, { force: true });
+
+        try {
+          const ovRes = await runGuarded({
+            cmd: [REAL_BASH, '--', CI_LOCAL],
+            cwd: root,
+            env: buildCleanEnv({
+              homeDir: ovHome,
+              tmpDir: s.tmpArg,
+              binDir: ovBin,
+              repoDir: nestedRepo,
+              includeSystemPath: false,
+              extra: { HOSTILE_MKTEMP_OUT: wrapDir },
+            }),
+          });
+          assert.equal(ovRes.timedOut, false);
+          assert.equal(ovRes.signal, null);
+          assert.equal(ovRes.code, 1, `bidirectional _mk_dir ${s.label} expected rc=1: ${ovRes.stdout}${ovRes.stderr}`);
+          const count = fs.existsSync(ovCountFile) ? fs.readFileSync(ovCountFile, 'utf8').trim() : '0';
+          assert.equal(count, '1', `bidirectional _mk_dir ${s.label} vacuous: mktemp count=${count} stderr=${ovRes.stderr}`);
+          assert.match(ovRes.stderr, s.errRe, `bidirectional _mk_dir ${s.label} unexpected stderr: ${ovRes.stderr}`);
+          assert.equal(
+            fs.readFileSync(path.join(nestedRepo, 'keep-repo.txt'), 'utf8'),
+            `KEEP_${s.label}_REPO\n`,
+            `bidirectional _mk_dir ${s.label} DELETED nested repository!`,
+          );
+        } finally {
+          fs.rmSync(wrapDir, { recursive: true, force: true });
+        }
+        assert.deepEqual(fs.readdirSync(s.parent), [], `bidirectional _mk_dir ${s.label} leaked entries in ${s.parent}`);
+      }
+    });
+  });
+
+  await t.test("'..' symlink-traversal closure across FLEET_CI_REPO_DIR, git_top, and $0 (incl. bash_source_fullpath) + clean leading ../ positive pass", async () => {
+    await withFixture(async ({ root, homeDir, tmpDir, binDir }) => {
+      const ddRoot = path.join(root, 'dotdot');
+      const realSub = path.join(ddRoot, 'real_sub');
+      const otherSub = path.join(ddRoot, 'other_sub');
+      const symSub = path.join(ddRoot, 'sym_sub');
+      const ddRepo = path.join(ddRoot, 'repo');
+
+      fs.mkdirSync(realSub, { recursive: true });
+      fs.mkdirSync(otherSub, { recursive: true });
+      fs.symlinkSync(realSub, symSub);
+
+      // Copy the REAL ci-local.sh into ddRepo so $0 tests are strictly non-vacuous
+      populateStubRepo(ddRepo);
+      fs.copyFileSync(CI_LOCAL, path.join(ddRepo, 'scripts', 'ci-local.sh'));
+      fs.chmodSync(path.join(ddRepo, 'scripts', 'ci-local.sh'), 0o755);
+      await initGitRepo(ddRepo);
+
+      // 1) Negative: FLEET_CI_REPO_DIR with absolute & non-leading relative '..' symlink-traversal MUST fail closed
+      for (const badRepo of [`${ddRoot}/sym_sub/../repo`, 'sym_sub/../repo', './sym_sub/../repo']) {
+        const res = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: ddRoot,
+          env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: badRepo }),
+        });
+        assert.equal(res.timedOut, false);
+        assert.equal(res.signal, null);
+        assert.equal(res.code, 1, `bad FLEET_CI_REPO_DIR=${badRepo} expected rc=1: ${res.stdout}${res.stderr}`);
+        assert.match(res.stderr, /refusing '\.\.' component in FLEET_CI_REPO_DIR/, `bad FLEET_CI_REPO_DIR=${badRepo} err: ${res.stderr}`);
+      }
+
+      // 2) Negative: git_top returning '..' symlink-traversal MUST fail closed
+      const gitTopBin = path.join(root, 'dd-git-top-bin');
+      createStubToolchain(gitTopBin, { includeGit: false, includeSystemCoreutils: true });
+      writeExecutable(
+        path.join(gitTopBin, 'git'),
+        `#!${REAL_BASH}
+if [[ "\${1:-}" == "rev-parse" && "\${2:-}" == "--show-toplevel" ]]; then
+  printf '%s\\n' "\${STUB_GIT_TOP}"
+  exit 0
+fi
+exec ${JSON.stringify(REAL_GIT)} "$@"
+`,
+      );
+      for (const badTop of [`${ddRoot}/sym_sub/../repo`, 'sym_sub/../repo']) {
+        const topRes = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: ddRepo,
+          env: buildCleanEnv({
+            homeDir,
+            tmpDir,
+            binDir: gitTopBin,
+            repoDir: ddRepo,
+            includeSystemPath: false,
+            extra: { STUB_GIT_TOP: badTop },
+          }),
+        });
+        assert.equal(topRes.timedOut, false);
+        assert.equal(topRes.signal, null);
+        assert.equal(topRes.code, 1, `bad git_top=${badTop} expected rc=1: ${topRes.stdout}${topRes.stderr}`);
+        assert.match(topRes.stderr, /refusing '\.\.' component in git toplevel/, `bad git_top=${badTop} err: ${topRes.stderr}`);
+      }
+
+      // 3) Negative: invoked script path ($0) traversing sym_sub/../repo under BASHOPTS=bash_source_fullpath MUST fail closed
+      for (const badInv of [
+        `${ddRoot}/sym_sub/../repo/scripts/ci-local.sh`,
+        'sym_sub/../repo/scripts/ci-local.sh',
+        './sym_sub/../repo/scripts/ci-local.sh',
+      ]) {
+        const invRes = await runGuarded({
+          cmd: [REAL_BASH, '--', badInv],
+          cwd: ddRoot,
+          env: buildCleanEnv({
+            homeDir,
+            tmpDir,
+            binDir,
+            repoDir: undefined,
+            extra: { BASHOPTS: 'bash_source_fullpath' },
+          }),
+        });
+        assert.equal(invRes.timedOut, false);
+        assert.equal(invRes.signal, null);
+        assert.equal(invRes.code, 1, `bad $0=${badInv} expected rc=1: ${invRes.stdout}${invRes.stderr}`);
+        assert.match(invRes.stderr, /refusing '\.\.' component in (script|invoked script) directory/, `bad $0=${badInv} err: ${invRes.stderr}`);
+      }
+
+      // 4) Positive: clean leading relative ../repo & ./../repo (via FLEET_CI_REPO_DIR and via $0 with FLEET_CI_REPO_DIR unset) MUST pass cleanly
+      for (const goodRepo of ['../repo', './../repo']) {
+        const res = await runGuarded({
+          cmd: [REAL_BASH, '--', CI_LOCAL],
+          cwd: otherSub,
+          env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: goodRepo }),
+          timeoutMs: 25000,
+        });
+        assert.equal(res.timedOut, false);
+        assert.equal(res.signal, null);
+        assert.equal(res.code, 0, `clean FLEET_CI_REPO_DIR=${goodRepo} failed: ${res.stdout}\n${res.stderr}`);
+        assert.match(res.stdout, /ALL STAGES PASSED/);
+        assert.deepEqual(fs.readdirSync(tmpDir), [], `clean FLEET_CI_REPO_DIR=${goodRepo} leaked tmpDir`);
+      }
+
+      for (const goodInv of ['../repo/scripts/ci-local.sh', './../repo/scripts/ci-local.sh']) {
+        const res = await runGuarded({
+          cmd: [REAL_BASH, '--', goodInv],
+          cwd: otherSub,
+          env: buildCleanEnv({ homeDir, tmpDir, binDir, repoDir: undefined }),
+          timeoutMs: 25000,
+        });
+        assert.equal(res.timedOut, false);
+        assert.equal(res.signal, null);
+        assert.equal(res.code, 0, `clean $0=${goodInv} failed: ${res.stdout}\n${res.stderr}`);
+        assert.match(res.stdout, /ALL STAGES PASSED/);
+        assert.deepEqual(fs.readdirSync(tmpDir), [], `clean $0=${goodInv} leaked tmpDir`);
+      }
+    });
+  });
 });
